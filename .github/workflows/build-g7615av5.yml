@@ -59,6 +59,8 @@ jobs:
           set -euo pipefail
           python3 -B tests/fault-injection/test_g7615av5_port.py -v
           python3 -B tests/ferroos/test_registry_integrity.py
+          rustup target add aarch64-unknown-linux-musl
+          (cd package/zte/zte-rs && cargo check -p zte-core-bin --offline --locked --no-default-features --features production,ferro-api --target aarch64-unknown-linux-musl)
 
       - name: Prepare feeds and configuration
         run: |
@@ -91,7 +93,7 @@ jobs:
           ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
           if (( jobs > ram_jobs )); then jobs=$ram_jobs; fi
           if (( jobs < 1 )); then jobs=1; fi
-          make -j"$jobs" || make -j1
+          make -j"$jobs" || make -j1 V=s
 
       - name: Build Zero-TTL transit FIT, static mtd_write_strict, and deep-audit
         run: |

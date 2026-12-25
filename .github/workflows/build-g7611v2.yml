@@ -54,6 +54,13 @@ jobs:
           go-version: '1.24.6'
           cache: false
 
+      - name: Run G7611V2 offline gates and add Rust cross target
+        run: |
+          set -euo pipefail
+          python3 -B tests/fault-injection/test_g7611v2_port.py -v
+          rustup target add aarch64-unknown-linux-musl
+          (cd package/zte/zte-rs && cargo check -p zte-core-bin --offline --locked --no-default-features --features production,ferro-api --target aarch64-unknown-linux-musl)
+
       - name: Prepare feeds and configuration
         run: |
           set -euo pipefail
@@ -84,7 +91,7 @@ jobs:
           ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
           if (( jobs > ram_jobs )); then jobs=$ram_jobs; fi
           if (( jobs < 1 )); then jobs=1; fi
-          make -j"$jobs" || make -j1
+          make -j"$jobs" || make -j1 V=s
 
       - name: Show image metadata
         run: |
