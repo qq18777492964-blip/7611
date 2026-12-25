@@ -145,7 +145,7 @@
 		led@2 {
 			reg = <2>;
 			label = "green:wlan";
-			linux,default-trigger = "phy0tpt";
+			linux,default-trigger = "phy0radio";
 		};
 
 		led@3 {

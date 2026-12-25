@@ -48,12 +48,14 @@ class G7615AV5PortTests(unittest.TestCase):
             "reg = <0x00000000 0x00280000>;",
             'label = "u-boot-env";',
             "reg = <0x00280000 0x00080000>;",
+            'linux,default-trigger = "phy0radio";',
             "reg = <0x01700000 0x01000000>;",
             "reg = <0x02700000 0x0d800000>;",
             "reg = <0x0ff00000 0x00100000>;",
         ):
             self.assertIn(needle, dts, f"missing DTS invariant: {needle}")
         self.assertNotIn("zte,miniolt-only", dts)
+        self.assertNotIn("phy0tpt", dts)
 
         # Ensure factory/calibration/BBT partitions remain read-only.
         for label in ("u-boot", "others", "parameter tags", "wlan", "usercfg", "middle", "bbt_reserved"):
