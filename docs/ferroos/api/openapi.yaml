@@ -1,0 +1,2400 @@
+openapi: "3.1.0"
+info:
+  title: "FerroOS 4.0 Deterministic Control-Plane API"
+  version: "2.0.0"
+  description: >-
+    Canonical HTTP-over-UDS (/run/ferro/apid.sock bridged via uhttpd) REST contract
+    for FerroOS 4.0 (ferro-apid). Enforces three API classes (query, transactional
+    config, operational task/action), cookie+CSRF authentication with zero URL query
+    tokens, per-view replay write rejection, canonical bit/s rate units, and honest
+    5D execution receipts.
+
+servers:
+  - url: "https://{host}"
+    description: "Same-origin uhttpd TLS gateway proxying /api/v2/* to unix:/run/ferro/apid.sock"
+    variables:
+      host:
+        default: "192.168.100.1"
+
+security:
+  - SessionCookie: []
+
+x-transport-contract:
+  uds_socket_path: "/run/ferro/apid.sock"
+  proxy_gateway: "uhttpd (501-4 HTTP-over-UDS + streaming SSE flush)"
+  query_token_auth_allowed: false
+  mutating_requires_csrf_header: "X-Ferro-CSRF"
+  mutating_requires_same_origin_check: true
+  replay_guard_header: "X-Ferro-View-Mode"
+  replay_guard_scope: "per_view_context_not_global_user"
+  canonical_rate_unit: "bit/s"
+  error_envelope_fields: ["code", "message", "request_id", "details"]
+  error_code_casing: "UPPER_SNAKE_CASE"
+  receipt_wire_format: "flat_Receipt5D_top_status_PascalCase_with_health"
+  board_identity_fields: ["board_id", "compatible"]
+
+x-api-classes:
+  query:
+    side_effects: false
+    examples:
+      - "/api/v2/healthz"
+      - "/api/v2/overview"
+      - "/api/v2/capabilities"
+      - "/api/v2/blackbox/frames"
+      - "/api/v2/blackbox/export"
+      - "/api/v2/wan/lines"
+      - "/api/v2/ota/status"
+  config_transaction:
+    side_effects: "governed_by_native_uci_and_ferro_net_tx"
+    entry_points:
+      - "/api/v2/tx/status"
+      - "/api/v2/tx/confirm"
+      - "/api/v2/tx/rollback"
+      - "/api/v2/tx/ledger"
+  action_task:
+    side_effects: "governed_by_task_lifecycle_or_safety_state_machine"
+    entry_points:
+      - "/api/v2/blackbox/freeze"
+      - "/api/v2/wan/multiwan/redial"
+      - "/api/v2/wan/flush"
+      - "/api/v2/traffic/limits"
+      - "/api/v2/wireless/fttr/laser"
+      - "/api/v2/security/vpn/pd0-reclaim"
+      - "/api/v2/clients/{mac}/action"
+      - "/api/v2/services/wol"
+      - "/api/v2/services/tools/run"
+      - "/api/v2/storage/tasks"
+      - "/api/v2/lab/probe/report"
+      - "/api/v2/lab/experiments/{id}/abort"
+      - "/api/v2/system/services/{name}/{action}"
+      - "/api/v2/system/ota/apply"
+      - "/api/v2/system/reboot"
+      - "/api/v2/system/factory-reset"
+
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: ferro_session
+      description: "Issued by POST /api/v2/auth/login with HttpOnly; SameSite=Strict; Secure"
+
+  parameters:
+    CsrfToken:
+      name: X-Ferro-CSRF
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 32
+      description: "Per-session CSRF token required on all mutating HTTP methods"
+    ViewMode:
+      name: X-Ferro-View-Mode
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: ["live", "replay"]
+        default: "live"
+      description: "Per-tab view context. Any mutating request with X-Ferro-View-Mode: replay MUST be rejected with 409 REPLAY_READ_ONLY"
+
+  responses:
+    ErrorResponse:
+      description: "Unified deterministic error envelope ({code, message, request_id, details})"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+
+  schemas:
+    BoardIdentity:
+      type: object
+      required: [board_id, compatible]
+      properties:
+        board_id:
+          type: string
+          enum: ["g100s-17n3", "g100p-17n3-256m", "g100p-17n6", "unknown"]
+          description: "Canonical FerroOS short board slug"
+        compatible:
+          type: string
+          enum: ["zte,g100s-17n3", "zte,g100p-17n3-256m", "zte,g100p-17n6", "unknown"]
+          description: "Device Tree /proc/device-tree/compatible string"
+
+    ApiError:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          description: "Canonical UPPER_SNAKE_CASE error code"
+          enum:
+            - UNAUTHORIZED
+            - QUERY_TOKEN_FORBIDDEN
+            - CSRF_VALIDATION_FAILED
+            - ORIGIN_MISMATCH
+            - REPLAY_READ_ONLY
+            - METHOD_NOT_ALLOWED
+            - NOT_FOUND
+            - BAD_REQUEST
+            - PAYLOAD_TOO_LARGE
+            - RATE_LIMITED
+            - TX_CONFLICT
+            - TX_MISMATCH
+            - AUTHORITY_VIOLATION
+            - HARDWARE_SLOTS_EXHAUSTED
+            - METADATA_MASK_CONFLICT
+            - BOARD_CAPABILITY_UNSUPPORTED
+            - OLT_OWNER_CONFLICT
+            - HEYANG_FLASH_READ_ONLY
+            - INVALID_ARTIFACT_TYPE
+            - VALIDATION_ERROR
+            - RESOURCE_GUARD_REJECTED
+            - SSE_CAPACITY_REACHED
+            - SERVICE_UNAVAILABLE
+            - INTERNAL_ERROR
+            - DUPLICATE_DEVICE
+            - DEVICE_DUPLICATE
+            - DEVICE_EXISTS
+            - DEVICE_IN_USE
+            - DEVICE_NOT_FOUND
+            - DEVICE_TYPE_IMMUTABLE
+            - DEVICE_CYCLE
+            - PORT_IN_USE
+            - PROTECTED_DEVICE
+            - PROTECTED_PORT
+            - PROTECTED_MGMT_IFACE
+            - BR_LAN_MISSING
+            - BR_LAN_EMPTY_PORTS
+            - BR_LAN_NO_WIRED_PORT
+            - VLAN_FILTERING_BLOCKED
+            - DSA_RESERVED_VID
+            - SECTION_MISMATCH
+            - UCI_READ_ERROR
+            - UCI_WRITE_ERROR
+            - UCI_VALIDATION_ERROR
+            - UCI_APPLY_ERROR
+            - IO_ERROR
+            - SECTION_EXISTS
+            - NET_TX_NOT_FOUND
+            - NET_TX_MISMATCH
+            - NET_TX_EXPIRED
+            - NET_TX_ERROR
+            - WIFI_BUSY
+            - PROTECTED_MLO_IFACE
+            - MLO_CONFLICT
+            - MLO_TARGET_MISSING
+            - MLO_BAD_RESPONSE
+            - MLO_HELPER_MISSING
+            - MLO_HELPER_UNAVAILABLE
+            - MLO_TIMEOUT
+            - ZONE_ESCALATION_BLOCKED
+            - TX_RELOADING
+        message:
+          type: string
+        request_id:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+    SlotAllocationErrorDetails:
+      type: object
+      required: [used, max, online, offline, programmed, default_action]
+      properties:
+        used: {type: integer, maximum: 32}
+        max: {type: integer, const: 32}
+        online: {type: integer}
+        offline: {type: integer}
+        programmed: {type: integer}
+        default_action: {type: string, const: "reject_no_evict_no_silent_fallback"}
+
+    Receipt5D:
+      type: object
+      x-wire-format: "flat_object_no_nested_dimensions"
+      required:
+        - config_saved
+        - runtime_applied
+        - hw_programmed
+        - evidence_verified
+        - rollback_ready
+        - top_status
+        - stage
+        - health
+        - evidence
+        - freshness
+        - support
+      properties:
+        config_saved: {type: boolean}
+        runtime_applied: {type: boolean}
+        hw_programmed: {type: string, enum: ["true", "false", "not_applicable", "unknown"]}
+        evidence_verified: {type: string, enum: ["direct", "correlated", "unknown"]}
+        rollback_ready: {type: boolean}
+        top_status:
+          type: string
+          enum: ["Unsupported", "Failed", "Disabled", "Unknown", "Stale", "Experimental", "Degraded", "Correlated", "Direct"]
+        stage: {type: string, enum: ["Requested", "Accepted", "Programmed", "Observed", "Proven"]}
+        health: {type: string, enum: ["Healthy", "Degraded", "Failed", "Disabled"]}
+        evidence: {type: string, enum: ["Direct", "Correlated", "Unknown"]}
+        freshness: {type: string, enum: ["Fresh", "Stale", "Missing"]}
+        support: {type: string, enum: ["Supported", "Experimental", "Unsupported"]}
+        summary: {type: string}
+        sampled_mono_ms: {type: integer}
+        ttl_ms: {type: integer}
+
+    HealthResponse:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required: [status, service, board_id, compatible, boot_id, head_valid, config_gen, uptime_ms, active_sse_clients, blackbox_frames]
+      properties:
+        status: {type: string, enum: ["ok", "degraded"]}
+        service: {type: string, const: "ferro-apid"}
+        board_id: {type: string}
+        compatible: {type: string}
+        boot_id: {type: string}
+        head_valid: {type: boolean}
+        config_gen: {type: integer, minimum: 0}
+        uptime_ms: {type: integer, minimum: 0}
+        active_sse_clients: {type: integer, minimum: 0}
+        blackbox_frames: {type: integer, minimum: 0, maximum: 1024}
+
+    CapabilitiesResponse:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required: [board_id, compatible, model, compat_version, usb_wan_d22, fttr_uni56, hw_rate_slots_max, nand_read_only_guard, receipt]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        model: {type: string}
+        compat_version: {type: string}
+        usb_wan_d22: {type: string, enum: ["Supported", "Experimental", "Unsupported"]}
+        fttr_uni56: {type: string, enum: ["Supported", "Experimental", "Unsupported"]}
+        hw_rate_slots_max: {type: integer, const: 32}
+        nand_read_only_guard: {type: boolean}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    OverviewResponse:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required: [board_id, compatible, config_gen, receipt]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        config_gen: {type: integer, minimum: 0}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    BlackboxJsonExport:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required: [board_id, compatible, frame_bytes, ring_capacity, ring_ram_bytes, buffered_frames, nand_writes, ram_only_invariant, frames]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        frame_bytes: {type: integer, const: 128}
+        ring_capacity: {type: integer, const: 1024}
+        ring_ram_bytes: {type: integer, const: 131072}
+        buffered_frames: {type: integer, minimum: 0, maximum: 1024}
+        nand_writes: {type: integer, const: 0}
+        ram_only_invariant: {type: boolean, const: true}
+        frames:
+          type: array
+          items: {type: object, additionalProperties: true}
+
+    WanFlushRequest:
+      type: object
+      required: [ifindex, vlan_id, pppoe_sid]
+      properties:
+        ifindex: {type: integer, minimum: 1}
+        vlan_id: {type: integer, minimum: 0, maximum: 4094}
+        pppoe_sid: {type: integer, minimum: 0, maximum: 65535}
+
+    WanFlushResponse:
+      type: object
+      required: [wanid_mask, matched, flushed, receipt]
+      properties:
+        wanid_mask: {type: integer}
+        matched: {type: integer}
+        flushed: {type: integer}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    OtaStatusResponse:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required: [board_id, compatible, flash_topology, heyang_read_only_guard, boot_confirmed, receipt]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        flash_topology: {type: string}
+        heyang_read_only_guard: {type: boolean}
+        boot_confirmed: {type: boolean}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    TaskRecord:
+      type: object
+      required: [task_id, domain, state, cancelable, retryable, created_mono_ms]
+      properties:
+        task_id: {type: string}
+        domain: {type: string}
+        state:
+          type: string
+          enum: ["Created", "Validated", "Running", "Verifying", "Succeeded", "Failed", "RecoveryRequired"]
+        cancelable: {type: boolean}
+        retryable: {type: boolean}
+        created_mono_ms: {type: integer}
+        progress_pct: {type: integer, minimum: 0, maximum: 100}
+        result: {type: object, additionalProperties: true}
+        error: {$ref: "#/components/schemas/ApiError"}
+
+    SystemBackupStatusResponse:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required:
+        - board_id
+        - compatible
+        - config_source
+        - backup_format
+        - secrets_redacted
+        - package_count
+        - packages
+        - failed_packages
+        - uci_sha256
+        - uci_snapshot
+        - archive_endpoint
+        - restore_endpoint
+        - receipt
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        config_source: {type: string, const: "native_uci"}
+        backup_format: {type: string, const: "openwrt_tar_gz"}
+        secrets_redacted: {type: boolean, const: true}
+        package_count: {type: integer, minimum: 0}
+        packages:
+          type: array
+          items:
+            type: object
+            required: [name, size_bytes]
+            properties:
+              name: {type: string}
+              size_bytes: {type: integer, minimum: 0}
+        failed_packages:
+          type: array
+          items: {type: string}
+        uci_sha256: {type: string}
+        uci_snapshot: {type: string}
+        archive_endpoint: {type: string, const: "/api/system/backup/archive"}
+        restore_endpoint: {type: string, const: "/api/system/backup/restore"}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    TxLedgerResponse:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BoardIdentity"
+      required:
+        - board_id
+        - compatible
+        - config_source
+        - package_count
+        - live_config_sha256
+        - current_phase
+        - entries
+        - receipt
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        config_source: {type: string, const: "native_uci"}
+        package_count: {type: integer, minimum: 0}
+        live_config_sha256: {type: string}
+        current_phase: {type: string}
+        pending_tx:
+          type: [object, "null"]
+          additionalProperties: true
+        entries:
+          type: array
+          items: {type: object, additionalProperties: true}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    RateLimitSpec:
+      type: object
+      required: [mac, upload_bit_s, download_bit_s]
+      properties:
+        mac: {type: string, pattern: "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"}
+        upload_bit_s: {type: integer, minimum: 0, description: "Canonical bit/s upload cap"}
+        download_bit_s: {type: integer, minimum: 0, description: "Canonical bit/s download cap"}
+        burst_bytes: {type: integer, minimum: 0}
+
+    DeviceItem:
+      type: object
+      required: [name, type, configured, managed, protected, can_edit, can_delete, can_be_parent, can_be_bridge_port, references]
+      properties:
+        section: {type: string}
+        name: {type: string, maxLength: 15}
+        type: {type: string, enum: ["bridge", "8021q", "8021ad", "macvlan", "device", "netdev"]}
+        ifname: {type: string}
+        vid: {type: ["integer", "null"], minimum: 1, maximum: 4094}
+        mode: {type: string, enum: ["", "private", "vepa", "bridge", "passthru"]}
+        ports: {type: array, items: {type: string}}
+        configured_ports: {type: array, items: {type: string}}
+        runtime_ports: {type: array, items: {type: string}}
+        mtu: {type: ["integer", "null"], minimum: 576, maximum: 9000}
+        mtu6: {type: ["integer", "null"], minimum: 1280, maximum: 9000}
+        txqueuelen: {type: ["integer", "null"], minimum: 0, maximum: 65536}
+        macaddr: {type: string}
+        stp: {type: boolean}
+        igmp_snooping: {type: boolean}
+        multicast_querier: {type: boolean}
+        bridge_empty: {type: boolean}
+        vlan_filtering: {type: boolean}
+        ipv6: {type: boolean}
+        configured: {type: boolean, description: "True if backed by a UCI config device section"}
+        managed: {type: boolean, description: "True only when exclusively owned by a system subsystem"}
+        protected: {type: boolean, description: "True when deletion is forbidden"}
+        can_edit: {type: boolean}
+        can_delete: {type: boolean}
+        can_be_parent: {type: boolean}
+        can_be_bridge_port: {type: boolean, description: "True when eligible to be added as a bridge port (independent of protected physical-device delete lock)"}
+        references: {type: array, items: {type: string}}
+        blocked_reason: {type: string}
+
+    CreateDeviceRequest:
+      type: object
+      required: [action, name, type]
+      properties:
+        action: {type: string, const: "create_device"}
+        name: {type: string, maxLength: 15}
+        type: {type: string, enum: ["bridge", "8021q", "8021ad", "macvlan"]}
+        ports: {type: array, items: {type: string}}
+        ifname: {type: string}
+        vid: {type: integer, minimum: 1, maximum: 4094}
+        mode: {type: string, enum: ["private", "vepa", "bridge", "passthru"]}
+        mtu: {type: ["integer", "null"], minimum: 576, maximum: 9000}
+        mtu6: {type: ["integer", "null"], minimum: 1280, maximum: 9000}
+        txqueuelen: {type: ["integer", "null"], minimum: 0, maximum: 65536}
+        macaddr: {type: ["string", "null"]}
+        stp: {type: boolean}
+        igmp_snooping: {type: boolean}
+        multicast_querier: {type: boolean}
+        bridge_empty: {type: boolean}
+        vlan_filtering: {type: boolean}
+        ipv6: {type: boolean}
+
+    SaveDeviceRequest:
+      type: object
+      required: [action, name]
+      properties:
+        action: {type: string, const: "save_device"}
+        name: {type: string, maxLength: 15}
+        section: {type: string}
+        type: {type: string, enum: ["bridge", "8021q", "8021ad", "macvlan", "device", "netdev"]}
+        ports: {type: array, items: {type: string}}
+        ifname: {type: string}
+        vid: {type: integer, minimum: 1, maximum: 4094}
+        mode: {type: string, enum: ["private", "vepa", "bridge", "passthru"]}
+        mtu: {type: ["integer", "string", "null"]}
+        mtu6: {type: ["integer", "string", "null"]}
+        txqueuelen: {type: ["integer", "string", "null"]}
+        macaddr: {type: ["string", "null"]}
+        stp: {type: boolean}
+        igmp_snooping: {type: boolean}
+        multicast_querier: {type: boolean}
+        bridge_empty: {type: boolean}
+        vlan_filtering: {type: boolean}
+        ipv6: {type: boolean}
+
+    DeleteDeviceRequest:
+      type: object
+      required: [action, name]
+      properties:
+        action: {type: string, const: "delete_device"}
+        name: {type: string, maxLength: 15}
+        section: {type: string}
+
+    NetTxControlRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: ["confirm_tx", "rollback_tx"]}
+        tx_id: {type: string}
+
+    DeviceMutationResponse:
+      type: object
+      required: [action, saved, applied_live, receipt]
+      properties:
+        name: {type: string}
+        type: {type: string}
+        proto: {type: string}
+        action: {type: string}
+        state: {type: string, enum: ["configured_idle", "staged", "reloaded", "pending_confirm"]}
+        saved: {type: boolean}
+        applied_live: {type: boolean}
+        tx_id: {type: string}
+        confirm_required: {type: boolean}
+        rollback_timeout_s: {type: integer}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    DeviceDeleteResponse:
+      type: object
+      required: [action, name, deleted, applied_live, receipt]
+      properties:
+        name: {type: string}
+        action: {type: string, const: "delete_device"}
+        deleted: {type: boolean}
+        applied_live: {type: boolean}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    NetTxControlResponse:
+      type: object
+      required: [ok, action, tx_id, confirmed, rolled_back]
+      properties:
+        ok: {type: boolean}
+        action: {type: string, enum: ["confirm_tx", "rollback_tx"]}
+        tx_id: {type: string}
+        confirmed: {type: boolean}
+        rolled_back: {type: boolean}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    InterfaceDeleteResponse:
+      type: object
+      required: [name, action, deleted, applied_live, receipt]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        name: {type: string}
+        action: {type: string, const: "delete"}
+        deleted: {type: boolean}
+        applied_live: {type: boolean}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    InterfaceControlResponse:
+      type: object
+      required: [ok, name, action, applied_live, receipt]
+      properties:
+        ok: {type: boolean}
+        name: {type: string}
+        action: {type: string, enum: ["stop", "start", "restart", "redial"]}
+        applied_live: {type: boolean}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    TxStatusResponse:
+      type: object
+      required: [status, phase, tx_kind, tx_id, head_generation, deadline_remaining_s]
+      properties:
+        status: {type: string}
+        phase: {type: string}
+        state: {type: string}
+        detail: {type: string}
+        tx_kind: {type: string, enum: ["net_tx"]}
+        tx_id: {type: string}
+        net_tx_id: {type: string}
+        pending: {type: boolean}
+        confirmation_required: {type: boolean}
+        head_generation: {type: integer, minimum: 0}
+        generation: {type: integer, minimum: 0}
+        deadline_sec: {type: integer, minimum: 0}
+        deadline_remaining_s: {type: integer, minimum: 0}
+        drift_detected: {type: boolean}
+        head_valid: {type: boolean}
+
+    TxControlRequest:
+      type: object
+      properties:
+        tx_id: {type: string}
+        tx_kind: {type: string, enum: ["net_tx"]}
+        reason: {type: string}
+
+    TxControlResponse:
+      type: object
+      required: [tx_id, status, phase]
+      properties:
+        ok: {type: boolean}
+        tx_kind: {type: string, enum: ["net_tx"]}
+        tx_id: {type: string}
+        status: {type: string}
+        phase: {type: string}
+        confirmed: {type: boolean}
+        rolled_back: {type: boolean}
+        generation: {type: integer}
+        head_generation: {type: integer}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    WanModeStatusResponse:
+      type: object
+      required: [board_id, compatible, mode, bridge_port, bridge_vlan_mode, bridge_upstream, available_ports, lan_ip, br_lan_ports]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        mode: {type: string, enum: ["router", "bridge"]}
+        wan_device: {type: string}
+        wan_proto: {type: string}
+        wan_disabled: {type: boolean}
+        bridge_port: {type: string}
+        bridge_vlan_mode: {type: string}
+        bridge_upstream: {type: string}
+        available_ports: {type: array, items: {type: string}}
+        lan_ip: {type: string}
+        br_lan_ports: {type: array, items: {type: string}}
+        applied_live: {type: boolean}
+        npu_flush: {type: string}
+        message: {type: string}
+        tx_id: {type: string}
+        confirm_required: {type: boolean}
+        rollback_timeout_s: {type: integer}
+        state: {type: string}
+        pending_tx:
+          type: object
+          properties:
+            tx_id: {type: string}
+            deadline_sec: {type: integer}
+            rollback_timeout_s: {type: integer}
+
+    SetupAuditResponse:
+      type: object
+      required: [board_id, compatible, setup_completed, score, optimal_count, issue_count, current, checks, receipt]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        setup_completed: {type: boolean}
+        score: {type: integer, minimum: 0, maximum: 100}
+        optimal_count: {type: integer}
+        issue_count: {type: integer}
+        current:
+          type: object
+          properties:
+            wifi_mlo: {type: boolean}
+            wifi_mlo_active: {type: [boolean, "null"]}
+            wifi_mlo_supported: {type: [boolean, "null"]}
+            wifi_mlo_managed: {type: [boolean, "null"]}
+            wifi_mlo_pending: {type: [boolean, "null"]}
+            wifi_mlo_can_enable: {type: [boolean, "null"]}
+            wifi_mlo_can_disable: {type: [boolean, "null"]}
+            wifi_mlo_required_confirmations: {type: array, items: {type: string}}
+            wifi_mlo_snapshot_available: {type: [boolean, "null"]}
+            wifi_mlo_credentials_changed: {type: [boolean, "null"]}
+            wifi_mlo_restore_mode: {type: string}
+            wifi_mlo_operation_id: {type: string}
+            wifi_mlo_op_target: {type: string}
+            wifi_mlo_op_phase: {type: string}
+            wifi_mlo_op_result: {type: string}
+            wifi_mlo_last_error: {type: string}
+            wifi_mlo_warning: {type: string}
+            wifi_mlo_reason: {type: string}
+            wifi7_live: {type: object, additionalProperties: true}
+          additionalProperties: true
+        checks:
+          type: array
+          items: {type: object, additionalProperties: true}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    SetupOptimizeResponse:
+      type: object
+      required: [ok, setup_completed, profile, applied_live, pending, pending_count, operation_id, op_target, steps, note, receipt]
+      properties:
+        ok: {type: boolean}
+        setup_completed: {type: boolean}
+        profile: {type: string}
+        applied_live: {type: boolean}
+        pending: {type: boolean}
+        pending_count: {type: integer}
+        operation_id: {type: string}
+        op_target: {type: string}
+        wifi7_live: {type: object, additionalProperties: true}
+        reload_pending: {type: boolean}
+        reload_eta_sec: {type: integer}
+        applied_count: {type: integer}
+        skipped_count: {type: integer}
+        failed_count: {type: integer}
+        before_score: {type: integer}
+        after_score: {type: integer}
+        steps:
+          type: array
+          items:
+            type: object
+            required: [id, title, status, detail]
+            properties:
+              id: {type: string}
+              title: {type: string}
+              status: {type: string, enum: ["applied", "pending", "skipped", "failed"]}
+              detail: {type: string}
+        note: {type: string}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    SetupDismissResponse:
+      type: object
+      required: [board_id, compatible, ok, action, setup_completed, note, receipt]
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        ok: {type: boolean, const: true}
+        action: {type: string, const: "dismiss"}
+        setup_completed: {type: boolean}
+        note: {type: string}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    DeviceInUseErrorDetails:
+      type: object
+      required: [references]
+      properties:
+        references:
+          type: array
+          items: {type: string}
+
+    SetMloRequest:
+      type: object
+      required: [action]
+      anyOf:
+        - required: [enabled]
+        - required: [mlo]
+      not:
+        allOf:
+          - required: [enabled, mlo]
+          - anyOf:
+              - properties:
+                  enabled: {const: true}
+                  mlo: {const: false}
+              - properties:
+                  enabled: {const: false}
+                  mlo: {const: true}
+      properties:
+        action: {type: string, const: "set_mlo"}
+        enabled: {type: boolean}
+        mlo: {type: boolean}
+        disable_80211r: {type: boolean, default: false}
+        source_band: {type: string, enum: ["", "2g", "5g"], default: ""}
+        upgrade_wpa3: {type: boolean, default: false}
+        keep_current_creds: {type: boolean, default: true}
+        encryption: {type: string, enum: ["", "sae", "sae-compat"], default: ""}
+
+    SaveMloUnifiedRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: ["save_mlo_unified", "save_all"]}
+        ssid: {type: string, minLength: 1, maxLength: 32}
+        key:
+          oneOf:
+            - {type: string, const: ""}
+            - {type: string, minLength: 8, maxLength: 63}
+        encryption: {type: string, enum: ["sae", "sae-compat"]}
+        hidden: {type: boolean}
+        disabled: {type: boolean}
+        enabled: {type: boolean}
+        mru: {type: boolean}
+        country: {type: string, minLength: 2, maxLength: 2}
+        radios:
+          oneOf:
+            - type: object
+              additionalProperties:
+                type: object
+                properties:
+                  band: {type: string}
+                  channel: {type: [string, integer]}
+                  htmode: {type: string, enum: ["EHT20", "EHT40", "EHT80", "EHT160", "EHT320"]}
+                  txpower: {type: [string, integer]}
+                  country: {type: string, minLength: 2, maxLength: 2}
+                  disabled: {type: boolean}
+                  enabled: {type: boolean}
+            - type: array
+              items:
+                type: object
+                properties:
+                  name: {type: string}
+                  device: {type: string}
+                  band: {type: string}
+                  channel: {type: [string, integer]}
+                  htmode: {type: string, enum: ["EHT20", "EHT40", "EHT80", "EHT160", "EHT320"]}
+                  txpower: {type: [string, integer]}
+                  country: {type: string, minLength: 2, maxLength: 2}
+                  disabled: {type: boolean}
+                  enabled: {type: boolean}
+
+    WirelessSsidItem:
+      type: object
+      properties:
+        name: {type: string}
+        uci_section: {type: string}
+        device: {type: string}
+        ifname: {type: string}
+        ssid: {type: string}
+        mode: {type: string}
+        network: {type: string}
+        encryption: {type: string}
+        hidden: {type: boolean}
+        disabled: {type: boolean}
+        role: {type: string, enum: ["mlo", "third_party_mlo", "primary", "guest", "iot", "extra", "backhaul"]}
+        is_primary: {type: boolean}
+        readonly: {type: boolean}
+        managed: {type: boolean}
+        ap_enabled: {type: [boolean, "null"]}
+        ready_state: {type: string}
+      additionalProperties: true
+
+    WirelessSsidsGetResponse:
+      type: object
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        domain: {type: string}
+        ssids:
+          type: array
+          items: {$ref: "#/components/schemas/WirelessSsidItem"}
+        mlo: {$ref: "#/components/schemas/MloStatus"}
+        wifi7_live: {type: object, additionalProperties: true}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+      additionalProperties: true
+
+    WirelessSsidMutationRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: ["save", "create", "delete", "set_mru"]}
+        uci_section: {type: string}
+        section: {type: string}
+        name: {type: string}
+        device: {type: string}
+        ssid: {type: string, minLength: 1, maxLength: 32}
+        encryption: {type: string, enum: ["none", "owe", "psk2", "psk-mixed", "psk2+ccmp", "sae", "sae-compat", "sae-mixed"]}
+        key:
+          oneOf:
+            - {type: string, const: ""}
+            - {type: string, minLength: 8, maxLength: 63}
+        hidden: {type: boolean}
+        disabled: {type: boolean}
+        isolate: {type: boolean}
+        network: {type: string}
+        mode: {type: string}
+        mlo: {type: boolean}
+      additionalProperties: true
+
+    WirelessRoamingGetResponse:
+      type: object
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        domain: {type: string}
+        enabled: {type: boolean}
+        profile: {type: string, enum: ["aggressive", "balanced", "conservative"]}
+        ieee80211r: {type: boolean}
+        ieee80211k: {type: boolean}
+        bss_transition: {type: boolean}
+        roam_rssi_5g: {type: [integer, string]}
+        roam_rssi_2g: {type: [integer, string]}
+        mlo_active: {type: boolean}
+        effective_11r_sections: {type: array, items: {type: string}}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+      additionalProperties: true
+
+    WirelessRoamingPostRequest:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        profile: {type: string, enum: ["aggressive", "balanced", "conservative"]}
+        ieee80211r: {type: boolean}
+        ieee80211k: {type: boolean}
+        bss_transition: {type: boolean}
+        ieee80211v: {type: boolean}
+        roam_rssi_5g: {type: [integer, string]}
+        roam_rssi_threshold: {type: [integer, string]}
+        roam_rssi_2g: {type: [integer, string]}
+      additionalProperties: true
+
+    WirelessMeshGetResponse:
+      type: object
+      properties:
+        board_id: {type: string}
+        compatible: {type: string}
+        enabled: {type: boolean}
+        arch_mode: {type: string, enum: ["zmesh_hybrid", "prplmesh"]}
+        role: {type: string, enum: ["controller", "agent"]}
+        backhaul_mode: {type: string, enum: ["auto", "wired", "wireless"]}
+        smart_connect: {type: boolean}
+        ssid: {type: string}
+        encryption: {type: string, enum: ["sae-mixed", "sae-compat", "psk2", "sae"]}
+        ssid_5g: {type: string}
+        encryption_5g: {type: string, enum: ["", "none", "sae-mixed", "sae-compat", "psk2", "sae"]}
+        roam_rssi_5g: {type: integer}
+        roam_rssi_2g: {type: integer}
+        nodes: {type: array, items: {type: object, additionalProperties: true}}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+      additionalProperties: true
+
+    WirelessMeshPostRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string}
+        enabled: {type: boolean}
+        user_disabled: {type: boolean}
+        arch_mode: {type: string, enum: ["zmesh_hybrid", "prplmesh"]}
+        role: {type: string, enum: ["controller", "agent", "auto"]}
+        backhaul_mode: {type: string, enum: ["auto", "wired", "ethernet", "wireless"]}
+        smart_connect: {type: boolean}
+        ssid: {type: string, maxLength: 32}
+        encryption: {type: string, enum: ["", "sae-mixed", "sae-compat", "psk2", "sae"]}
+        passphrase: {type: string, maxLength: 63}
+        clear_passphrase: {type: boolean}
+        ssid_5g: {type: string, maxLength: 32}
+        encryption_5g: {type: string, enum: ["", "none", "sae-mixed", "sae-compat", "psk2", "sae"]}
+        passphrase_5g: {type: string, maxLength: 63}
+        clear_passphrase_5g: {type: boolean}
+        roam_rssi_5g: {type: [integer, string]}
+        roam_rssi_threshold: {type: [integer, string]}
+        roam_rssi_2g: {type: [integer, string]}
+      additionalProperties: true
+
+    MloStatus:
+      type: object
+      properties:
+        supported: {type: boolean}
+        configured: {type: boolean}
+        managed: {type: boolean}
+        legacy: {type: boolean}
+        active: {type: boolean}
+        links: {type: integer}
+        pending: {type: boolean}
+        encryption: {type: string, enum: ["", "sae", "sae-compat"]}
+        can_enable: {type: boolean}
+        can_disable: {type: boolean}
+        required_confirmations: {type: array, items: {type: string}}
+        snapshot_available: {type: boolean}
+        credentials_changed: {type: boolean}
+        restore_mode: {type: string}
+        operation_id: {type: string}
+        op_target: {type: string}
+        op_phase: {type: string}
+        op_result: {type: string}
+        op_deadline_sec: {type: integer}
+        primary_2g: {type: string}
+        primary_5g: {type: string}
+        ssid: {type: string}
+        reason: {type: string}
+        last_error: {type: string}
+        warning: {type: string}
+
+    SetMloResponse:
+      type: object
+      required: [ok, domain, action, enabled, pending, saved, applied_live, receipt]
+      properties:
+        ok: {type: boolean}
+        domain: {type: string}
+        action: {type: string, const: "set_mlo"}
+        enabled: {type: boolean}
+        pending: {type: boolean, const: false}
+        saved: {type: boolean}
+        applied_live: {type: boolean}
+        operation_id: {type: string}
+        mlo: {$ref: "#/components/schemas/MloStatus"}
+        wifi7_live: {type: object, additionalProperties: true}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    SetMloAcceptedResponse:
+      type: object
+      required: [ok, domain, action, enabled, accepted, pending, saved, applied_live, operation_id, op_target, receipt]
+      properties:
+        ok: {type: boolean, const: true}
+        domain: {type: string}
+        action: {type: string, const: "set_mlo"}
+        enabled: {type: boolean}
+        accepted: {type: boolean, const: true}
+        pending: {type: boolean, const: true}
+        saved: {type: boolean}
+        applied_live: {type: boolean, const: false}
+        operation_id: {type: string, minLength: 1}
+        op_target: {type: string, enum: ["enable", "disable"]}
+        op_deadline_sec: {type: integer, minimum: 0}
+        mlo: {$ref: "#/components/schemas/MloStatus"}
+        wifi7_live: {type: object, additionalProperties: true}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    SaveMloUnifiedResponse:
+      type: object
+      required: [domain, action, saved, applied_live, receipt]
+      properties:
+        domain: {type: string}
+        action: {type: string, enum: ["save", "save_mlo_unified", "save_all", "reload", "set_mru"]}
+        saved: {type: boolean}
+        applied_live: {type: boolean}
+        resolved_channel: {type: string}
+        resolved_channels:
+          type: object
+          additionalProperties: {type: string}
+        receipt: {$ref: "#/components/schemas/Receipt5D"}
+
+    SetMloConflictResponse:
+      type: object
+      required: [ok, code, message, request_id, mlo]
+      properties:
+        ok: {type: boolean, const: false}
+        code: {type: string, enum: ["MLO_CONFLICT", "WIFI_BUSY", "MLO_TARGET_MISSING", "PROTECTED_MLO_IFACE"]}
+        error: {type: string}
+        message: {type: string}
+        request_id: {type: string}
+        details: {type: object, additionalProperties: true}
+        mlo: {$ref: "#/components/schemas/MloStatus"}
+        wifi7_live: {type: object, additionalProperties: true}
+
+paths:
+  # --- Health & Auth ---
+  /api/v2/healthz:
+    get:
+      summary: "Liveness and readiness probe for zte-ota boot confirmation and local monitor"
+      security: []
+      responses:
+        "200":
+          description: "Control plane healthy with dual board_id/compatible, boot_id, and native UCI / ferro-net-tx readiness"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HealthResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/health:
+    get:
+      summary: "Alias for /api/v2/healthz"
+      security: []
+      responses:
+        "200":
+          description: "Healthy"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HealthResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/auth/login:
+    post:
+      summary: "Authenticate admin user and issue HttpOnly/SameSite=Strict/Secure cookie plus CSRF token"
+      security: []
+      responses:
+        "200": {description: "Authenticated"}
+        "401": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/auth/logout:
+    post:
+      summary: "Invalidate current session and immediately close associated SSE streams"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200": {description: "Session terminated"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/auth/status:
+    get:
+      summary: "Current session authentication and setup-completed status"
+      responses:
+        "200": {description: "Session status"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+
+  # --- Shared Fact Snapshot, Capabilities, SSE, Blackbox ---
+  /api/v2/stream:
+    get:
+      summary: "WHATWG EventSource SSE stream (cookie-authenticated only; query token forbidden; retry 2000ms; : heartbeat; queue 64)"
+      parameters:
+        - name: topics
+          in: query
+          required: false
+          schema: {type: string}
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: "text/event-stream incremental frames (see events.yaml: snapshot.delta, blackbox.event, auth.revoked, etc.)"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/overview:
+    get:
+      summary: "Single-sample shared overview snapshot with dual board_id+compatible and flat Receipt5D (hw=0 never yields fake 100%)"
+      responses:
+        "200":
+          description: "Overview snapshot"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OverviewResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/xray:
+    get:
+      summary: "Alias for /api/v2/overview returning identical shared snapshot with board_id+compatible and flat Receipt5D"
+      responses:
+        "200":
+          description: "Overview snapshot"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OverviewResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/capabilities:
+    get:
+      summary: "Authoritative per-board hardware capability matrix (board_id+compatible, USB D-22 Unsupported, FTTR matrix, 32 HW slots)"
+      responses:
+        "200":
+          description: "Board capabilities"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CapabilitiesResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/blackbox/frames:
+    get:
+      summary: "Read fixed 128-byte unattended 1 Hz blackbox ring frames (1024 frames = 128 KiB RAM, 17m04s window)"
+      parameters:
+        - name: since_seq
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, default: 0}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 1024, default: 120}
+      responses:
+        "200":
+          description: "Blackbox frames with validity bitmaps"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BlackboxJsonExport"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/blackbox/freeze:
+    post:
+      summary: "Freeze existing captured 1024-frame blackbox ring evidence and elevate forward sampling from trigger point"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Freeze window anchored"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/blackbox/export:
+    get:
+      summary: "Export pure in-memory blackbox ring (1024 x 128 B = 128 KiB, 17m04s) as binary F4BB archive or JSON"
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["bin", "json"]
+            default: "bin"
+          description: "bin returns application/octet-stream (F4BB magic + u16 LE version + u16 LE count + N x 128 B frames); json returns BlackboxJsonExport"
+      responses:
+        "200":
+          description: "Blackbox ring export in requested format (0 NAND writes)"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+                description: "8-byte header (4B ASCII 'F4BB' + u16 LE version + u16 LE frame count) followed by N x 128 B FlightFrame128 records"
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlackboxJsonExport"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/overview/connections:
+    get:
+      summary: "Bounded active conntrack table inspector with explicit complete/truncated marker"
+      responses:
+        "200": {description: "Bounded connections list"}
+  /api/v2/flight/timeline:
+    get:
+      summary: "Compressed 17-minute timeline window for bottom scrubber bar"
+      responses:
+        "200": {description: "Timeline window"}
+  /api/v2/flight/events:
+    get:
+      summary: "Fixed-size state-change event ring"
+      responses:
+        "200": {description: "Events ring"}
+  /api/v2/flight/window:
+    get:
+      summary: "Query frozen or historical time window"
+      responses:
+        "200": {description: "Window slice"}
+  /api/v2/flight/freeze:
+    post:
+      summary: "Freeze existing captured ring evidence and elevate forward sampling from trigger point"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Freeze window anchored"}
+  /api/v2/flight/plan:
+    post:
+      summary: "Generate Dry-Run remediation plan from replay frame (must switch to live for Preflight)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200": {description: "Dry-run candidate plan"}
+
+  # --- Native ferro-net-tx Transactions & Recovery ---
+  /api/v2/tx/status:
+    get:
+      summary: "Current native ferro-net-tx status, pending rollback countdown, tx_kind (net_tx), and lock flags"
+      responses:
+        "200":
+          description: "Transaction state (net_tx)"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TxStatusResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/tx/confirm:
+    post:
+      summary: "Explicitly confirm active ferro-net-tx transaction (bound by tx_id and tx_kind=net_tx)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TxControlRequest"}
+      responses:
+        "200":
+          description: "net_tx confirmed"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TxControlResponse"}
+        "404": {$ref: "#/components/responses/ErrorResponse"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/tx/rollback:
+    post:
+      summary: "Abort pending ferro-net-tx transaction and restore prior /etc/config/network snapshot (bound by tx_id and tx_kind=net_tx)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TxControlRequest"}
+      responses:
+        "200":
+          description: "Rolled back and verified"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TxControlResponse"}
+        "404": {$ref: "#/components/responses/ErrorResponse"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/tx/ledger:
+    get:
+      summary: "Native /etc/config/* UCI digest and active ferro-net-tx status summary"
+      responses:
+        "200":
+          description: "Native UCI digest and ferro-net-tx status"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TxLedgerResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+
+  # --- Domain Read & Action Endpoints ---
+  /api/v2/wan/pon:
+    get:
+      summary: "PON status, DDM, OMCI/OAM diagnostics, and SFP Combo state"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update PON LOID/OMCI/MAC-clone parameters with flat Receipt5D"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/multiwan:
+    get:
+      summary: "Multi-WAN interfaces, 1-4 PPPoE multidial lines (SID/generation), health probes"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update Multi-WAN policy, weights, failover rules, or trigger line operations"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200": {description: "Updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/multiwan/redial:
+    post:
+      summary: "Operational action: redial specified logical WAN and trigger Patch 749 (ifindex, vlan_id, pppoe_sid) flush"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Redial executed and hardware WAN flush attempted"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/lines:
+    get:
+      summary: "Logical WAN lines with 9-field multiwan_line_identity, dual board_id+compatible, and flat Receipt5D"
+      responses:
+        "200": {description: "WAN line inventory"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/flush:
+    post:
+      summary: "Trigger Patch 749 precision hardware WAN flush by (ifindex, vlan_id, pppoe_sid); raw hw slot masks rejected"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WanFlushRequest"}
+      responses:
+        "200":
+          description: "Flush result with flat Receipt5D"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WanFlushResponse"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/ipv6:
+    get:
+      summary: "IPv6 multi-prefix PD, source-specific routes, and RA/DHCPv6 state"
+      responses: {"200": {description: "OK"}}
+  /api/v2/wan/iptv:
+    get:
+      summary: "IPTV modes (ipoe_bridge/ipoe_route/ipoe_wan_only), L2 mcast offload, MSD/omcproxy status"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Apply IPTV preset or advanced parameters with flat Receipt5D"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/interfaces:
+    get:
+      summary: "Generic network interfaces, devices (configured/managed/protected/can_edit/can_delete/can_be_parent/references/blocked_reason), and pending_tx"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceItem"}
+                  interfaces:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  pending_tx:
+                    type: object
+                    properties:
+                      tx_id: {type: string}
+                      deadline_sec: {type: integer}
+                      rollback_timeout_s: {type: integer}
+                  receipt: {$ref: "#/components/schemas/Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Manage logical interfaces, virtual/physical devices, and net_tx confirmation/rollback"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/CreateDeviceRequest"
+                - $ref: "#/components/schemas/SaveDeviceRequest"
+                - $ref: "#/components/schemas/DeleteDeviceRequest"
+                - $ref: "#/components/schemas/NetTxControlRequest"
+                - type: object
+                  required: [action]
+                  properties:
+                    action: {type: string, enum: ["restart", "redial", "stop", "start", "save", "create", "delete", "save_globals", "set_sfp_combo"]}
+                  additionalProperties: true
+      responses:
+        "200":
+          description: "Action-specific mutation receipt (management-path edits return tx_id, confirm_required=true, rollback_timeout_s=90)"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/DeviceMutationResponse"
+                  - $ref: "#/components/schemas/DeviceDeleteResponse"
+                  - $ref: "#/components/schemas/InterfaceDeleteResponse"
+                  - $ref: "#/components/schemas/NetTxControlResponse"
+                  - $ref: "#/components/schemas/InterfaceControlResponse"
+        "400": {$ref: "#/components/responses/ErrorResponse"}
+        "404": {$ref: "#/components/responses/ErrorResponse"}
+        "409":
+          description: "DUPLICATE_DEVICE / DEVICE_EXISTS / DEVICE_IN_USE (with details.references) / PORT_IN_USE / PROTECTED_DEVICE / PROTECTED_MGMT_IFACE / BR_LAN_EMPTY_PORTS / BR_LAN_NO_WIRED_PORT / VLAN_FILTERING_BLOCKED / SECTION_MISMATCH / SECTION_EXISTS"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - allOf:
+                      - $ref: "#/components/schemas/ApiError"
+                      - type: object
+                        required: [details]
+                        properties:
+                          code: {type: string, const: "DEVICE_IN_USE"}
+                          details: {$ref: "#/components/schemas/DeviceInUseErrorDetails"}
+                  - $ref: "#/components/schemas/ApiError"
+        "500": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/wan/mode:
+    get:
+      summary: "Inspect current router/bridge WAN mode and active net_tx status"
+      responses:
+        "200":
+          description: "Current WAN mode status"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WanModeStatusResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Switch between router and bridge WAN modes or confirm/rollback pending net_tx"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/NetTxControlRequest"
+                - type: object
+                  required: [mode]
+                  properties:
+                    mode: {type: string, enum: ["router", "bridge"]}
+                    bridge_port: {type: string, enum: ["lan1", "lan2", "lan3", "lan4", "lan5"]}
+                    bridge_vlan_mode: {type: string}
+      responses:
+        "200":
+          description: "WAN mode switched (pending_confirm with tx_id) or net_tx confirmed/rolled back"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WanModeStatusResponse"
+                  - $ref: "#/components/schemas/NetTxControlResponse"
+        "400": {$ref: "#/components/responses/ErrorResponse"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        "500": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wan/tunnels:
+    get:
+      summary: "Installed L2/L3 tunnel interfaces (GRE/GRETAP/GREv6/DS-Lite/6in4/6rd) and conditional extension status"
+      responses: {"200": {description: "OK"}}
+  /api/v2/clients:
+    get:
+      summary: "Unified client panorama merging online/offline hosts, active connections, rates, and 32-slot HW rate limits"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/clients/list:
+    get:
+      summary: "Online/offline client panorama with rates, bounded connection counts, and execution paths"
+      responses: {"200": {description: "OK"}}
+  /api/v2/clients/policy:
+    get:
+      summary: "7x24 schedule matrix, quotas, allow/block lists, QUIC/DoT guard flags"
+      responses: {"200": {description: "OK"}}
+  /api/v2/clients/groups:
+    get:
+      summary: "IP/MAC client groups and randomized-MAC hostname bindings"
+      responses: {"200": {description: "OK"}}
+  /api/v2/clients/{mac}/detail:
+    get:
+      summary: "Client detail drawer snapshot including HW rate-limit slot state"
+      parameters: [{name: mac, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: "OK"}}
+  /api/v2/clients/{mac}/woe:
+    get:
+      summary: "On-demand 2s per-client MLO/WOE/TCF telemetry (stopped immediately when drawer closes)"
+      parameters: [{name: mac, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: "OK"}}
+  /api/v2/clients/{mac}/action:
+    post:
+      summary: "1-click client action (rate_limit in bit/s, block, unblock, static_bind, exit_line)"
+      parameters:
+        - {name: mac, in: path, required: true, schema: {type: string}}
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Action applied with 5D receipt"}
+        "409": {description: "HARDWARE_SLOTS_EXHAUSTED (32/32) or REPLAY_READ_ONLY"}
+  /api/v2/traffic/routing:
+    get:
+      summary: "Multi-WAN weights, source/port/domain nftset routing rules, meta mark ownership"
+      responses: {"200": {description: "OK"}}
+  /api/v2/traffic/qos:
+    get:
+      summary: "NPU TM 8 queues (Q0 highest -> Q7 lowest), strict_q0, TCP congestion control (BBR/Cubic/Reno), ZOAF v2, autorate"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update NPU TM Q0-Q7 queue policy, flow control mode, or TCP congestion control"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/traffic/limits:
+    get:
+      summary: "32-slot hardware MAC rate-limit inventory (online/offline/programmed separated), canonical bit/s caps, and flat Receipt5D"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Allocate or update one hardware MAC rate-limit slot in canonical bit/s (33rd slot rejects with 409 HARDWARE_SLOTS_EXHAUSTED)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RateLimitSpec"}
+      responses:
+        "200": {description: "Slot allocated or updated with flat Receipt5D"}
+        "409":
+          description: "HARDWARE_SLOTS_EXHAUSTED (with SlotAllocationErrorDetails in details) or REPLAY_READ_ONLY"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ApiError"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    delete:
+      summary: "Release an allocated hardware MAC rate-limit slot"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Slot released with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/traffic/lowlat:
+    get:
+      summary: "Auto-VIP, AQL (auto/gaming/throughput), CPU0/CPU1 affinity, FullCone 984, TCP congestion control (BBR)"
+      responses: {"200": {description: "OK"}}
+  /api/v2/traffic/apps:
+    get:
+      summary: "24h RAM application traffic ranking with protocol/domain provenance and manual override state"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/traffic/apps/override:
+    post:
+      summary: "Create or update manual application override (ignore false-positive tag, rate-limit, or block)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Override saved with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    delete:
+      summary: "Remove a manual application override"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Override removed with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/wifi7:
+    get:
+      summary: "Radios, multi-role AP/STA/Mesh, in-place MLO (zte-mld0), MRU, CN 160MHz DFS, Guest Wi-Fi"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/radios:
+    get:
+      summary: "2.4G/5G radio channel, bandwidth, TX power, live wifi7_live MLO capabilities (can_enable/can_disable/restore_mode/operation_id/primary_2g/primary_5g), and hostapd AP-ENABLED readiness probe"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update radio settings, save_mlo_unified (strictly requires managed zte_wifi7_mlo), or synchronously dispatch set_mlo to zte-wifi7 (stdin normalization JSON, zero pre-mutation)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/SetMloRequest"
+                - $ref: "#/components/schemas/SaveMloUnifiedRequest"
+                - type: object
+                  properties:
+                    action: {type: string, enum: ["save", "reload", "set_mru"]}
+                  additionalProperties: true
+      responses:
+        "200":
+          description: "Radio/MLO unified save receipt or set_mlo already in target state"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SaveMloUnifiedResponse"
+                  - $ref: "#/components/schemas/SetMloResponse"
+        "202":
+          description: "set_mlo accepted by zte-wifi7 and running asynchronously (accepted=true, pending=true, applied_live=false, operation_id, op_target)"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SetMloAcceptedResponse"}
+        "400": {$ref: "#/components/responses/ErrorResponse"}
+        "409":
+          description: "MLO_CONFLICT / WIFI_BUSY / MLO_TARGET_MISSING / SECTION_EXISTS"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/SetMloConflictResponse"
+                  - $ref: "#/components/schemas/ApiError"
+        "502": {$ref: "#/components/responses/ErrorResponse"}
+        "503": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/ssids:
+    get:
+      summary: "Wireless SSIDs with explicit role (primary/mlo/third_party_mlo/guest/iot/extra/backhaul), is_primary, readonly (CRUD readonly), managed (true only for managed MLD), encryption modes, guest isolation, hidden flags, and live wifi7_live status"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WirelessSsidsGetResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Create, update, or delete SSID configuration (blocks editing or deleting managed and third-party MLD interfaces; delegates set_mlo synchronously to zte-wifi7)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/SetMloRequest"
+                - $ref: "#/components/schemas/WirelessSsidMutationRequest"
+      responses:
+        "200":
+          description: "SSID updated with flat Receipt5D"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  domain: {type: string}
+                  action: {type: string}
+                  saved: {type: boolean}
+                  applied_live: {type: boolean}
+                  receipt: {$ref: "#/components/schemas/Receipt5D"}
+                additionalProperties: true
+        "202":
+          description: "set_mlo accepted by zte-wifi7 (accepted=true, pending=true, applied_live=false, operation_id, op_target)"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SetMloAcceptedResponse"}
+        "409":
+          description: "PROTECTED_MLO_IFACE / WIFI_BUSY / MLO_CONFLICT / SECTION_EXISTS"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/SetMloConflictResponse"
+                  - $ref: "#/components/schemas/ApiError"
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/fttr:
+    get:
+      summary: "FTTR exclusive OLT owner state, UX3326S DDM, 9-stage ONU lifecycle, PC 11316 VID 0 matrix"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/fttr/laser:
+    post:
+      summary: "Optical safety laser control; emergency laser-off executes immediately bypassing Pending confirmation"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200": {description: "Laser state applied and verified"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/roam:
+    get:
+      summary: "Unified zte_roam/usteer roaming policy and event log"
+      responses: {"200": {description: "OK"}}
+  /api/v2/wireless/roaming:
+    get:
+      summary: "802.11r/k/v and MLO compatibility roaming policy and threshold presets (canonical Wave 3 alias of /roam)"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WirelessRoamingGetResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update 802.11r/k/v roaming preset and thresholds (rejects ieee80211r=true under managed MLO with 409 MLO_CONFLICT)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WirelessRoamingPostRequest"}
+      responses:
+        "200":
+          description: "Roaming policy updated with flat Receipt5D"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  domain: {type: string}
+                  action: {type: string}
+                  saved: {type: boolean}
+                  applied_live: {type: boolean}
+                  receipt: {$ref: "#/components/schemas/Receipt5D"}
+                additionalProperties: true
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/mesh:
+    get:
+      summary: "zte-meshd 1905/LLDP topology, wired/wireless backhaul status, quick sync, nodes, and advanced settings"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WirelessMeshGetResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update Mesh topology/sync settings with anti-duplicate BSS protection and full sae-compat preservation"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WirelessMeshPostRequest"}
+      responses:
+        "200":
+          description: "Mesh updated with flat Receipt5D"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/wireless/spectrum:
+    get:
+      summary: "Wireless channel analysis and neighbor AP scan"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/firewall:
+    get:
+      summary: "Zones, FullCone 984 status, custom SNAT, and unified flowtable admission order audit"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update firewall zone forwarding or FullCone policy"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Firewall updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/security/rules:
+    get:
+      summary: "Custom firewall traffic rules list"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Create, edit, toggle, or reorder custom firewall traffic rules"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Rules updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    delete:
+      summary: "Delete a custom firewall traffic rule"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Rule deleted with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/security/ipsets:
+    get:
+      summary: "Independent IPSet/nftset user collections"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/nftables:
+    get:
+      summary: "Live fw4 ruleset, counters, and D3 95-ext-*.nft audit view"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/nat:
+    get:
+      summary: "DNAT port forwards, SNAT/MASQUERADE, DMZ, and NAT reflection rules"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Create or update DNAT/SNAT rules"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "NAT rules updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/security/upnp:
+    get:
+      summary: "UPnP/NAT-PMP permissions and active dynamic lease table"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/vpn:
+    get:
+      summary: "IPsec IKEv2 xfrm0 (strongSwan 15-module allowlist + BTTL SEC debugfs stats) and WireGuard peers"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/ipsec:
+    get:
+      summary: "IPsec IKEv2/ESP xfrm0 tunnel status, SA counters, and BTTL SEC crypto-offload vs CPU-routing telemetry"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update IPsec xfrm0 tunnel configuration"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "IPsec updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/security/wireguard:
+    get:
+      summary: "WireGuard interfaces, peers, and key status (kernel CPU NEON ChaCha20)"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update WireGuard interface or peer configuration"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "WireGuard updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/security/vpn/pd0-reclaim:
+    post:
+      summary: "Reclaim/rekey IPsec SA or xfrm0 route state"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses: {"202": {description: "Task created"}}
+  /api/v2/security/access:
+    get:
+      summary: "Dropbear SSH instances/authorized keys, ACL rules, uHTTPd HTTPS settings, Vault status, and audit logs"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update Dropbear SSH, authorized keys, or uHTTPd HTTPS settings"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Access settings updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/security/ssh:
+    get:
+      summary: "Dropbear instances and SSH authorized keys with fingerprints"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/sessions:
+    get:
+      summary: "Active management sessions"
+      responses: {"200": {description: "OK"}}
+  /api/v2/security/sessions/{session_id}:
+    delete:
+      summary: "Revoke target management session and terminate its SSE stream"
+      parameters:
+        - {name: session_id, in: path, required: true, schema: {type: string}}
+        - $ref: "#/components/parameters/CsrfToken"
+      responses: {"200": {description: "Session revoked"}}
+  /api/v2/services/lan:
+    get:
+      summary: "LAN subnets, 802.1Q VLANs, ARP/NDP/FDB neighbor tables"
+      responses: {"200": {description: "OK"}}
+  /api/v2/services/routes:
+    get:
+      summary: "Configured static/policy routes vs live kernel routing tables"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Create or update static/policy route entry"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Routes updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/services/devices:
+    get:
+      summary: "Bridges, physical devices, and network global parameters"
+      responses: {"200": {description: "OK"}}
+  /api/v2/services/netports:
+    get:
+      summary: "Physical Ethernet/SFP port link status and ordering config"
+      responses: {"200": {description: "OK"}}
+  /api/v2/services/dhcp:
+    get:
+      summary: "DHCPv4/v6 pools, static leases, active leases, ARP/neighbor tables, tags, and advanced options"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update DHCP pool or static lease"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "DHCP updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/services/dns:
+    get:
+      summary: "DNS forwarders, Hosts/SRV/MX/CNAME, cache, DNSSEC/rebind, health probes, 853 guard"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update Dnsmasq upstream, Hosts, or cache policy"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "DNS updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/services/ddns:
+    get:
+      summary: "DDNS instances, runtime status, and recent update logs"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Create or update DDNS instance configuration"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "DDNS updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/services/upnp:
+    get:
+      summary: "UPnP/NAT-PMP active leases and ACL permissions (service-domain endpoint)"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update UPnP/NAT-PMP settings or ACL rules"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "UPnP updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/services/storage:
+    get:
+      summary: "Unified USB storage summary (disks, partitions, fstab mounts, Btrfs/SMART health, ksmbd shares, CIFS client mounts)"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update storage mount, ksmbd share, or CIFS client mount configuration"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Storage configuration updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/services/apps:
+    get:
+      summary: "Multi-WAN DDNS, on-demand ksmbd shares, wsdd2/avahi toggles, saved WOL hosts"
+      responses: {"200": {description: "OK"}}
+  /api/v2/services/wol:
+    post:
+      summary: "Send Wake-on-LAN magic packet via etherwake"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses: {"202": {description: "Task created"}}
+  /api/v2/services/tools:
+    get:
+      summary: "Available diagnostic tools and active capture quota status (<=60s, <=4 MiB tmpfs, max 1)"
+      responses: {"200": {description: "OK"}}
+  /api/v2/services/tools/run:
+    post:
+      summary: "Run whitelisted diagnostic task (ping, traceroute, port_probe, nslookup, route_sim, capture, hw_diag)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses: {"202": {description: "Task created"}}
+  /api/v2/services/ttyd:
+    get:
+      summary: "On-demand ttyd instance config and runtime status"
+      responses: {"200": {description: "OK"}}
+  /api/v2/services/files:
+    get:
+      summary: "Scoped temporary/storage file listing for bounded file exchange"
+      responses: {"200": {description: "OK"}}
+  /api/v2/storage/disks:
+    get:
+      summary: "USB disks, partitions, Btrfs volumes"
+      responses: {"200": {description: "OK"}}
+  /api/v2/storage/mounts:
+    get:
+      summary: "fstab mount points, auto-mount/swap policy, active mounts"
+      responses: {"200": {description: "OK"}}
+  /api/v2/storage/cifs:
+    get:
+      summary: "CIFS client network mounts"
+      responses: {"200": {description: "OK"}}
+  /api/v2/storage/smart:
+    get:
+      summary: "SMART health attributes and smartd service status"
+      responses: {"200": {description: "OK"}}
+  /api/v2/storage/raid:
+    get:
+      summary: "MD RAID array status"
+      responses: {"200": {description: "OK"}}
+  /api/v2/storage/tasks:
+    post:
+      summary: "Start non-UCI storage lifecycle task (partition, format, mount, btrfs scrub)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses: {"202": {description: "Task created"}}
+  /api/v2/lab/experiments:
+    get:
+      summary: "Ferro Lab active lease, safety whitelist, and experiment templates"
+      responses: {"200": {description: "OK"}}
+  /api/v2/lab/ab:
+    get:
+      summary: "Controlled A/B latency and throughput statistical experiment status and valid sample window"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Start or configure controlled A/B statistical experiment lease"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Experiment started with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/lab/hwdiag:
+    get:
+      summary: "NPU/WOE/TCF/ZCAM/SEC hardware counter diagnostic snapshot with honest hw=0 alert and flat Receipt5D"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/lab/experiments/{id}/abort:
+    post:
+      summary: "Abort active Ferro Lab experiment and immediately restore baseline A"
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: "#/components/parameters/CsrfToken"
+      responses: {"200": {description: "Aborted and baseline A restored"}}
+  /api/v2/lab/probe:
+    get:
+      summary: "Generate LAN-scoped zero-install Ferro Probe session link and QR payload"
+      responses: {"200": {description: "OK"}}
+  /api/v2/lab/probe/report:
+    post:
+      summary: "Submit LAN Ferro Probe RTT/jitter samples for active experiment lease"
+      responses: {"200": {description: "Sample recorded"}}
+  /api/v2/lab/verdicts:
+    get:
+      summary: "Archived statistical verdicts (Improved/Equivalent/Regressed/Inconclusive/Aborted)"
+      responses: {"200": {description: "OK"}}
+  /api/system/setup/audit:
+    get:
+      summary: "Guided setup audit inspecting UCI configuration, NPU/PON telemetry, and full wifi7_live MLO status"
+      responses:
+        "200":
+          description: "Setup audit snapshot and score"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SetupAuditResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/system/setup/optimize:
+    post:
+      summary: "Execute guided setup optimizations and optional MLO toggle (returns operation_id, op_target, wifi7_live when invoked)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                profile: {type: string, enum: ["max_speed", "gaming", "balanced"]}
+                wan_action: {type: string, enum: ["keep", "pppoe", "dhcp"]}
+                dns_preset: {type: string, enum: ["keep", "cn_fast", "isp"]}
+                hw_offload_optimize: {type: boolean}
+                qos_optimize: {type: boolean}
+                wifi_optimize: {type: boolean}
+                wifi_mlo: {type: boolean}
+                wifi_ssid: {type: string}
+                wifi_password: {type: string}
+                dns_optimize: {type: boolean}
+      responses:
+        "200":
+          description: "Optimization execution receipt with per-step status and MLO operation tracking fields, or dismiss receipt"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SetupOptimizeResponse"
+                  - $ref: "#/components/schemas/SetupDismissResponse"
+        "400": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/setup:
+    get:
+      summary: "First-boot setup status and board-specific default LAN IP"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/general:
+    get:
+      summary: "Hostname, timezone, NTP, ZRAM, safe LEDs, CPUFreq (500-1200 MHz)"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update system general settings (capped at 1200 MHz OPP)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "System general settings updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/backup:
+    get:
+      summary: "Read-only OpenWrt native /etc/config/* UCI summary, SHA-256 digest, redacted snapshot, and .tar.gz archive/restore endpoints"
+      responses:
+        "200":
+          description: "Native OpenWrt UCI backup summary with redacted snapshot"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SystemBackupStatusResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/backup/archive:
+    get:
+      summary: "Download native OpenWrt sysupgrade .tar.gz configuration backup archive"
+      responses:
+        "200":
+          description: "OpenWrt native .tar.gz configuration backup archive"
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/backup/restore:
+    post:
+      summary: "Upload and restore a validated OpenWrt native .tar.gz configuration backup archive"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      requestBody:
+        required: true
+        content:
+          application/gzip:
+            schema:
+              type: string
+              format: binary
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200": {description: "OpenWrt .tar.gz backup restore completed with flat Receipt5D"}
+        "400": {$ref: "#/components/responses/ErrorResponse"}
+        "409": {$ref: "#/components/responses/ErrorResponse"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/ota/status:
+    get:
+      summary: "OTA FlashTopology, Heyang read-only guard, dual board_id+compatible, and boot confirmation status"
+      responses:
+        "200":
+          description: "OTA status"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OtaStatusResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/system/ota:
+    get:
+      summary: "Signed OTA manifest check, single-UBI layout status, Heyang read-only guard, boot confirmation state"
+      responses:
+        "200":
+          description: "OTA status"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OtaStatusResponse"}
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v2/system/ota/apply:
+    post:
+      summary: "Execute signed OTA or local *-sysupgrade.bin flash (rejects *-transit.itb and Heyang 256M)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "202": {description: "OTA task started"}
+        "409": {description: "HEYANG_FLASH_READ_ONLY or INVALID_ARTIFACT_TYPE"}
+  /api/v2/system/extensions:
+    get:
+      summary: "D3 cgroup v2 quota (64 MiB cap) and Compute Fabric status"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/packages:
+    get:
+      summary: "APK installed/available/upgradable packages, repositories, and signing public keys"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Install/remove/upgrade permitted APK package or manage signing key"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "202": {description: "Package task started"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/repos:
+    get:
+      summary: "APK repositories.d and signing public keys"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/compat:
+    get:
+      summary: "ferro-luci-compat installation state and Compat-Safe/Compat-Expert ownership flags"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/services:
+    get:
+      summary: "init.d services list with managed-core protection flags"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/services/{name}/{action}:
+    post:
+      summary: "Execute start/stop/restart/reload/enable/disable on permitted init.d service"
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: action, in: path, required: true, schema: {type: string, enum: ["start", "stop", "restart", "reload", "enable", "disable"]}}
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses: {"202": {description: "Service task started"}}
+  /api/v2/system/cron:
+    get:
+      summary: "Crontab scheduled tasks"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Validate and update crontab scheduled tasks"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Crontab updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/processes:
+    get:
+      summary: "System process list (PID, owner, CPU, RSS)"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Send safe signal (TERM/HUP/KILL) to permitted non-critical process"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Signal delivered with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/logs:
+    get:
+      summary: "Syslog buffer viewer and remote syslog configuration"
+      responses:
+        "200": {description: "OK"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+    post:
+      summary: "Update syslog buffer size or remote syslog forwarding settings"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "200": {description: "Syslog config updated with flat Receipt5D"}
+        default: {$ref: "#/components/responses/ErrorResponse"}
+  /api/v2/system/dmesg:
+    get:
+      summary: "Kernel ring buffer (dmesg) viewer"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/maintenance:
+    get:
+      summary: "Diagnostics export catalog, reset/reboot readiness"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/resources:
+    get:
+      summary: "Detailed MemAvailable, Slab, CMA, ZRAM, CPU softirq, and thermal telemetry"
+      responses: {"200": {description: "OK"}}
+  /api/v2/system/reboot:
+    post:
+      summary: "Trigger immediate or scheduled reboot with boot_id reconnect token"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses: {"202": {description: "Reboot task started"}}
+  /api/v2/system/factory-reset:
+    post:
+      summary: "Execute native fstools factoryreset (blocked on Heyang read-only 256M NAND)"
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/ViewMode"
+      responses:
+        "202": {description: "Factory reset task started"}
+        "409": {description: "HEYANG_FLASH_READ_ONLY"}
+  /api/v2/tasks/{task_id}:
+    get:
+      summary: "Poll Task Lifecycle state (Created..Succeeded/Failed/RecoveryRequired)"
+      parameters: [{name: task_id, in: path, required: true, schema: {type: string}}]
+      responses:
+        "200":
+          description: "Task status"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TaskRecord"}
+  /api/v2/tasks/{task_id}/cancel:
+    post:
+      summary: "Cancel a running cancelable task"
+      parameters:
+        - {name: task_id, in: path, required: true, schema: {type: string}}
+        - $ref: "#/components/parameters/CsrfToken"
+      responses: {"200": {description: "Cancellation requested"}}

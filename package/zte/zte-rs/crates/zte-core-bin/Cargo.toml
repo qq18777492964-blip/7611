@@ -1,0 +1,37 @@
+[package]
+name = "zte-core-bin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zte-core"
+path = "src/main.rs"
+
+[dependencies]
+# Shared system FFI & HAL
+zte-sys = { path = "../zte-sys" }
+zte-hal = { optional = true, path = "../zte-hal" }
+
+# FerroOS control-plane & telemetry subsystems
+zwrt-flight = { optional = true, path = "../zwrt-flight" }
+zwrt-netd = { optional = true, path = "../zwrt-netd" }
+zwrt-fw = { optional = true, path = "../zwrt-fw" }
+ferro-apid = { optional = true, path = "../ferro-apid" }
+zte-ota = { path = "../zte-ota" }
+zwrt-olt = { path = "../zwrt-olt" }
+
+# Existing v1.5.0 ZTE ZX279133/ZX279132 hardware & PON/SQM/IPTV crates
+zte-sqm-helpers = { path = "../zte-sqm-helpers" }
+zte-npu-ctl = { path = "../zte-npu-ctl" }
+zte-sqm-engine = { path = "../zte-sqm-engine" }
+zte-sqm-ctl = { path = "../zte-sqm-ctl" }
+zte-hw-utils = { path = "../zte-hw-utils" }
+zte-iptv = { path = "../zte-iptv" }
+zte-pon-omci = { path = "../zte-pon-omci" }
+zte-pon-mgr = { path = "../zte-pon-mgr" }
+
+[features]
+default = ["production"]
+production = []
+ferro-api = ["production", "dep:ferro-apid", "dep:zwrt-flight", "dep:zwrt-fw", "dep:zwrt-netd", "dep:zte-hal"]

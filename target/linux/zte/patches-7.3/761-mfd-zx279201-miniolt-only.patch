@@ -1,0 +1,140 @@
+From: FerroOS Community <dev@ferroos.org>
+Subject: [PATCH] mfd: zx279201: support zte,miniolt-only conduit topology
+
+Allow boards such as ZTE ZXHN G7611V2 (where ZX279201 carries only the
+internal 10GBASE-R XMAC0 conduit and downstream FTTR mini-OLT with no
+external RJ45 PHY on XMAC3) to skip RJ45/XMAC3 initialization and
+expose miniolt_only=1 in ethernet_links without spurious PHY errors.
+
+---
+--- a/drivers/mfd/zx279201.c
++++ b/drivers/mfd/zx279201.c
+@@ -2130,6 +2130,7 @@
+ 	atomic_t rj45_link_dropped;
+ 	u32 frame_gap_us;
+ 	bool split_write;
++	bool miniolt_only;
+ 	/*
+ 	 * 2.5G SFP/RJ45 combo: SGM7300AN SEL is PCA9535 @ 0x22 P1_1
+ 	 * (register 0x03 bit 1) on the bit-banged i2c_pca9535 bus.
+@@ -2694,6 +2695,9 @@
+ 			xlk ? "full" : "unknown");
+ 	}
+ 
++	if (of_property_read_bool(dev->of_node, "zte,miniolt-only"))
++		return len + sysfs_emit_at(buf, len, "miniolt_only=1\n");
++
+ 	ret = zx201_rj45_phy_status(dev, &speed, &full_duplex);
+ 	if (ret < 0)
+ 		return len + sysfs_emit_at(buf, len, "rj45_phy_error=%d\n", ret);
+@@ -3143,12 +3147,12 @@
+ static int zx201_probe(struct spi_device *spi)
+ {
+-	phy_interface_t rj45_iface;
++	phy_interface_t rj45_iface = PHY_INTERFACE_MODE_NA;
+ 	struct zx201_bus *bus;
+ 	struct regmap *regmap;
+ 	struct device_node *sfp_np;
+ 	struct i2c_adapter *sfp_adap;
+ 	unsigned int id;
+-	bool dt_miniolt, en_serdes, en_compat;
++	bool dt_miniolt, miniolt_only, en_serdes, en_compat;
+ 	int ret;
+ 
+ 	bus = devm_kzalloc(&spi->dev, sizeof(*bus), GFP_KERNEL);
+@@ -3163,6 +3167,14 @@
+ 	if (bus->frame_gap_us > 1000)
+ 		bus->frame_gap_us = 1000;
+ 
++	miniolt_only = of_property_read_bool(spi->dev.of_node, "zte,miniolt-only");
++	if (miniolt_only &&
++	    (of_property_present(spi->dev.of_node, "phy-handle") ||
++	     !of_property_read_bool(spi->dev.of_node, "zte,miniolt-enable")))
++		return dev_err_probe(&spi->dev, -EINVAL,
++				     "zte,miniolt-only requires zte,miniolt-enable and no phy-handle\n");
++	bus->miniolt_only = miniolt_only;
++
+ 	regmap = devm_regmap_init(&spi->dev, NULL, bus, &zx201_regmap_config);
+ 	if (IS_ERR(regmap))
+ 		return dev_err_probe(&spi->dev, PTR_ERR(regmap), "regmap setup failed\n");
+@@ -3181,10 +3193,12 @@
+ 		dev_info(&spi->dev, "ZX279201 management interface, chip ID %08x\n", id);
+ 	}
+ 
+-	rj45_iface = zx201_get_rj45_phy_mode(&spi->dev);
+-	ret = zx201_configure_rj45_phy(&spi->dev, rj45_iface);
+-	if (ret)
+-		return dev_err_probe(&spi->dev, ret, "RJ45 2.5G/GE PHY setup failed\n");
++	if (!miniolt_only) {
++		rj45_iface = zx201_get_rj45_phy_mode(&spi->dev);
++		ret = zx201_configure_rj45_phy(&spi->dev, rj45_iface);
++		if (ret)
++			return dev_err_probe(&spi->dev, ret, "RJ45 2.5G/GE PHY setup failed\n");
++	}
+ 	ret = devm_add_action_or_reset(&spi->dev, zx201_disable_ports, regmap);
+ 	if (ret)
+ 		return ret;
+@@ -3192,36 +3206,37 @@
+ 	ret = zx201_configure_cpu_port(regmap);
+ 	if (ret)
+ 		return dev_err_probe(&spi->dev, ret, "XMAC0 innerport 10GBASE-R setup failed\n");
+-	bus->rj45_cur_iface = rj45_iface;
+-	bus->rj45_cur_speed = (rj45_iface == PHY_INTERFACE_MODE_2500BASEX) ?
+-			      SPEED_2500 : SPEED_1000;
+-	bus->rj45_cur_duplex = DUPLEX_FULL;
+-	bus->rj45_cur_sgmii_an = (rj45_iface == PHY_INTERFACE_MODE_SGMII);
+-	atomic_set(&bus->rj45_link_dropped, 0);
+-	ret = zx201_configure_rj45_port(&spi->dev, regmap, bus->rj45_cur_iface,
+-					bus->rj45_cur_speed,
+-					bus->rj45_cur_duplex,
+-					bus->rj45_cur_sgmii_an, false);
+-	if (ret)
+-		return dev_err_probe(&spi->dev, ret, "XMAC3 %s setup failed\n",
+-				     phy_modes(rj45_iface));
+-	bus->rj45_phy_np = zx201_parse_rj45_phy_node(&spi->dev);
+-	if (bus->rj45_phy_np) {
+-		bus->netdev_nb.notifier_call = zx201_netdev_event;
+-		if (register_netdevice_notifier(&bus->netdev_nb))
+-			bus->netdev_nb.notifier_call = NULL;
+-	}
+-	ret = devm_add_action_or_reset(&spi->dev, zx201_cleanup_rj45_notifier,
+-				       bus);
+-	if (ret)
+-		return ret;
++	if (!miniolt_only) {
++		bus->rj45_cur_iface = rj45_iface;
++		bus->rj45_cur_speed = (rj45_iface == PHY_INTERFACE_MODE_2500BASEX) ?
++				      SPEED_2500 : SPEED_1000;
++		bus->rj45_cur_duplex = DUPLEX_FULL;
++		bus->rj45_cur_sgmii_an = (rj45_iface == PHY_INTERFACE_MODE_SGMII);
++		atomic_set(&bus->rj45_link_dropped, 0);
++		ret = zx201_configure_rj45_port(&spi->dev, regmap, bus->rj45_cur_iface,
++						bus->rj45_cur_speed,
++						bus->rj45_cur_duplex,
++						bus->rj45_cur_sgmii_an, false);
++		if (ret)
++			return dev_err_probe(&spi->dev, ret, "XMAC3 %s setup failed\n",
++					     phy_modes(rj45_iface));
++		bus->rj45_phy_np = zx201_parse_rj45_phy_node(&spi->dev);
++		if (bus->rj45_phy_np) {
++			bus->netdev_nb.notifier_call = zx201_netdev_event;
++			if (register_netdevice_notifier(&bus->netdev_nb))
++				bus->netdev_nb.notifier_call = NULL;
++		}
++		ret = devm_add_action_or_reset(&spi->dev, zx201_cleanup_rj45_notifier,
++					       bus);
++		if (ret)
++			return ret;
++	}
+ 	if (!regmap_read(regmap, ZX201_UNI_RX_STATUS, &id))
+-		dev_info(&spi->dev, "XMAC0 innerport 10GBASE-R and XMAC3 %s configured, CPU CDR %s\n",
+-			 phy_modes(rj45_iface),
++		dev_info(&spi->dev, "XMAC0 innerport 10GBASE-R configured, CPU CDR %s\n",
+ 			 id & ZX201_UNI_CDR_LOCK ? "locked" : "unlocked");
+ 
+ 	dt_miniolt = of_property_read_bool(spi->dev.of_node, "zte,miniolt-enable");
+-	en_serdes = miniolt_serdes > 0;
++	en_serdes = miniolt_serdes > 0 && !miniolt_only;
+ 	en_compat = miniolt_compat >= 0 ? !!miniolt_compat : dt_miniolt;
+ 
+ 	spi_set_drvdata(spi, regmap);

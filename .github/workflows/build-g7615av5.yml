@@ -1,0 +1,203 @@
+name: Build FerroOS for ZTE G7615AV5
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zte-g7615av5-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+          free -h
+
+      - name: Install build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            git gnutls-dev gperf haveged help2man intltool kmod libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm mkisofs \
+            ninja-build openssl p7zip p7zip-full patch pkgconf python3 python3-nacl libjson-c-dev \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync \
+            scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip wget xmlto \
+            xxd xz-utils zlib1g-dev zstd
+
+      - name: Install the Go bootstrap SDK
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.6'
+          cache: false
+
+      - name: Run G7615AV5 & registry offline gates
+        run: |
+          set -euo pipefail
+          python3 -B tests/fault-injection/test_g7615av5_port.py -v
+          python3 -B tests/ferroos/test_registry_integrity.py
+
+      - name: Prepare feeds and configuration
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
+          tools/g100s-17n3/prepare-cpufreq.sh
+          # LuCI is disabled for this target; skip the G100 LuCI feed patches.
+          tools/g100s-17n3/prepare-ttyd.sh
+          cp configs/g7615av5-ferroos.defconfig .config
+          printf 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' "$(go env GOROOT)" >> .config
+          make defconfig
+          for option in TARGET_zte TARGET_zte_zx279133 \
+                        TARGET_zte_zx279133_DEVICE_zte_g7615av5 \
+                        PACKAGE_kmod-zte-zx279201 PACKAGE_kmod-leds-zx279133-sr \
+                        PACKAGE_zte-miniolt PACKAGE_zte-fttrd \
+                        PACKAGE_kmod-mt7915e PACKAGE_kmod-mt7916-firmware \
+                        PACKAGE_zte-wlan-caldata PACKAGE_uboot-envtools \
+                        PACKAGE_ferro-web PACKAGE_zte-core; do
+            grep -Fxq "CONFIG_$option=y" .config || { echo "::error::Missing CONFIG_$option"; exit 1; }
+          done
+          make -j"$(nproc)" download
+
+      - name: Build FerroOS image for G7615AV5
+        run: |
+          set -euo pipefail
+          jobs=$(nproc)
+          if (( jobs > 4 )); then jobs=4; fi
+          ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
+          if (( jobs > ram_jobs )); then jobs=$ram_jobs; fi
+          if (( jobs < 1 )); then jobs=1; fi
+          make -j"$jobs" || make -j1
+
+      - name: Build Zero-TTL transit FIT, static mtd_write_strict, and deep-audit
+        run: |
+          set -euo pipefail
+          BIN="bin/targets/zte/zx279133"
+          mkdir -p out-g7615av5
+          cp -f "$BIN"/*zte_g7615av5*initramfs.itb out-g7615av5/
+          cp -f "$BIN"/*zte_g7615av5*squashfs-sysupgrade.bin out-g7615av5/
+          cp -f "$BIN"/*zte_g7615av5*.manifest out-g7615av5/
+
+          bash tools/g7615av5/build-transit-itb.sh "$PWD/out-g7615av5/ferroos-zte-zx279133-zte_g7615av5-transit.itb"
+
+          GCC="$(ls staging_dir/toolchain-aarch64_cortex-a53_gcc-*_musl/bin/aarch64-openwrt-linux-musl-gcc | head -n1)"
+          "$GCC" -static -O2 -Wall -Werror tools/g7615av5/mtd_write_strict_g7615av5.c -o out-g7615av5/mtd_write_strict_g7615av5
+          file out-g7615av5/mtd_write_strict_g7615av5 | tee /dev/stderr | grep -q 'statically linked'
+
+          cp -f tools/g100s-17n3/tftp_recv.py out-g7615av5/
+          cp -f tools/g100s-17n3/g100s_mk_env.py out-g7615av5/
+
+          (cd out-g7615av5 && sha256sum \
+            ferroos-zte-zx279133-zte_g7615av5-initramfs.itb \
+            ferroos-zte-zx279133-zte_g7615av5-transit.itb \
+            ferroos-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin \
+            ferroos-zte-zx279133-zte_g7615av5.manifest \
+            mtd_write_strict_g7615av5 > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+
+          SYSUP="out-g7615av5/ferroos-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin"
+          TRANSIT="out-g7615av5/ferroos-zte-zx279133-zte_g7615av5-transit.itb"
+          KSZ="$(tar -xOf "$SYSUP" sysupgrade-zte_g7615av5/kernel | wc -c)"
+          echo "KERNEL_BYTES=$KSZ (LIMIT=15728640)"
+          test "$KSZ" -le 15728640
+          TSZ="$(wc -c < "$TRANSIT")"
+          echo "TRANSIT_BYTES=$TSZ (LIMIT=15728640)"
+          test "$TSZ" -le 15728640
+
+          python3 - "$SYSUP" <<'PY'
+          import json, re, sys
+          data = open(sys.argv[1], "rb").read()
+          tail = data[-4096:]
+          m = re.search(rb'\{.*"supported_devices".*\}', tail, re.S)
+          assert m, "fwtool JSON metadata not found"
+          obj, _ = json.JSONDecoder().raw_decode(m.group(0).decode("utf-8", "ignore"))
+          print("FWTOOL_META:", json.dumps(obj, ensure_ascii=False))
+          assert obj.get("compat_version") == "1.0"
+          sup = obj.get("supported_devices", [])
+          assert "zte,g7615av5" in sup and "zte,zxhn-g7615av5" in sup
+          print("FWTOOL_META_OK")
+          PY
+
+          DTB="$(find build_dir/target-aarch64_cortex-a53_musl/linux-zte_zx279133 -maxdepth 2 -name 'image-zx279133-zte-g7615av5.dtb' | head -n1)"
+          dtc -I dtb -O dts "$DTB" > /tmp/g7615av5_main.dts 2>/dev/null
+          python3 - <<'PY'
+          import re
+          txt = open("/tmp/g7615av5_main.dts", "r", encoding="utf-8").read()
+          for n in (
+              'i2c1 = "/i2c-fttr-bob"',
+              'i2c2 = "/i2c-gpon-bob"',
+              'zte,companion-lan =',
+              'zte,companion-fttr;',
+              'zte,companion-miniolt;',
+              'xgpon-apd-gpios =',
+              'gpon-mux-gpios =',
+              'label = "u-boot-env";',
+              'compatible = "linux,ubi";',
+              'reg = <0x1700000 0x1000000>;',
+              'reg = <0x2700000 0xd800000>;',
+              'reg = <0xff00000 0x100000>;',
+          ):
+              assert n in txt, f"missing in main DTB: {n}"
+          assert re.search(r'label = "u-boot";\s*reg = <0x0+ 0x280000>;\s*read-only;', txt), "u-boot not 0x280000 RO"
+          m_env = re.search(r'label = "u-boot-env";\s*reg = <0x280000 0x80000>;\s*([^}]+)', txt)
+          assert m_env and "read-only;" not in m_env.group(1), "u-boot-env must be RW"
+          for label in ("u-boot", "others", "parameter tags", "wlan", "usercfg", "middle", "bbt_reserved"):
+              m = re.search(rf'label = "{re.escape(label)}";\s*reg = <[^>]+>;\s*([^}}]+)', txt)
+              assert m and "read-only;" in m.group(1), f"partition {label} not read-only"
+          for opp in ("opp-1300000000", "opp-1400000000"):
+              m = re.search(rf'{opp}\s*\{{([^}}]+)\}}', txt)
+              assert m and 'status = "disabled";' in m.group(1), f"{opp} not disabled"
+          assert "zte,miniolt-only" not in txt
+          print("MAIN_DTB_INVARIANTS_OK")
+          PY
+
+          if staging_dir/host/bin/dumpimage -T flat_dt -p 1 -i "$TRANSIT" /tmp/transit_dtb.bin >/dev/null 2>&1; then
+            dtc -I dtb -O dts /tmp/transit_dtb.bin > /tmp/transit_check.dts 2>/dev/null
+            python3 - <<'PY'
+          import re
+          txt = open("/tmp/transit_check.dts", "r", encoding="utf-8").read()
+          assert "linux,ubi" not in txt, "transit DTB must NOT contain linux,ubi"
+          assert re.search(r'label = "u-boot";\s*reg = <0x0+ 0x280000>;\s*read-only;', txt), "transit u-boot not 0x280000 RO"
+          m_env = re.search(r'label = "u-boot-env";\s*reg = <0x280000 0x80000>;\s*([^}]+)', txt)
+          assert m_env and "read-only;" not in m_env.group(1), "transit u-boot-env must be RW"
+          print("TRANSIT_DTB_INVARIANTS_OK")
+          PY
+          fi
+          echo "ALL_ZERO_TTL_AUDITS_PASS"
+
+      - name: Show image metadata
+        run: |
+          set -euo pipefail
+          ls -lh out-g7615av5/
+          cat out-g7615av5/SHA256SUMS.txt
+
+      - name: Upload G7615AV5 firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferroos-g7615av5-zerottl
+          path: out-g7615av5/**
+          if-no-files-found: error
+          retention-days: 30

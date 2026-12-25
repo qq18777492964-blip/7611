@@ -1,0 +1,106 @@
+name: Build FerroOS for ZTE G7611V2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zte-g7611v2-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+          free -h
+
+      - name: Install build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            git gnutls-dev gperf haveged help2man intltool kmod libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm mkisofs \
+            ninja-build openssl p7zip p7zip-full patch pkgconf python3 python3-nacl libjson-c-dev \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync \
+            scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip wget xmlto \
+            xxd xz-utils zlib1g-dev zstd
+
+      - name: Install the Go bootstrap SDK
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.6'
+          cache: false
+
+      - name: Prepare feeds and configuration
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
+          tools/g100s-17n3/prepare-cpufreq.sh
+          # LuCI is disabled for this target; skip the G100 LuCI feed patches.
+          tools/g100s-17n3/prepare-ttyd.sh
+          cp configs/g7611v2-ferroos.defconfig .config
+          printf 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' "$(go env GOROOT)" >> .config
+          make defconfig
+          for option in TARGET_zte TARGET_zte_zx279133 \
+                        TARGET_zte_zx279133_DEVICE_zte_g7611v2 \
+                        PACKAGE_kmod-zte-zx279201 PACKAGE_zte-miniolt PACKAGE_zte-fttrd \
+                        PACKAGE_kmod-mt7915e PACKAGE_kmod-mt7916-firmware \
+                        PACKAGE_zte-wlan-caldata \
+                        PACKAGE_ferro-web PACKAGE_zte-core; do
+            grep -Fxq "CONFIG_$option=y" .config || { echo "::error::Missing CONFIG_$option"; exit 1; }
+          done
+          make -j"$(nproc)" download
+
+      - name: Build FerroOS image for G7611V2
+        run: |
+          set -euo pipefail
+          jobs=$(nproc)
+          if (( jobs > 4 )); then jobs=4; fi
+          ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
+          if (( jobs > ram_jobs )); then jobs=$ram_jobs; fi
+          if (( jobs < 1 )); then jobs=1; fi
+          make -j"$jobs" || make -j1
+
+      - name: Show image metadata
+        run: |
+          set -euo pipefail
+          ls -lh bin/targets/zte/zx279133/
+          for f in bin/targets/zte/zx279133/*g7611v2*; do
+            echo "== $f =="
+            sha256sum "$f"
+          done
+
+      - name: Upload G7611V2 firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferroos-g7611v2
+          path: |
+            bin/targets/zte/zx279133/*g7611v2*
+            bin/targets/zte/zx279133/sha256sums
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,144 @@
+#!/bin/sh /etc/rc.common
+
+START=96
+STOP=10
+USE_PROCD=1
+
+SUPERVISOR=/usr/libexec/zte-miniolt/run-miniolt.sh
+SHIM_LIB=/usr/libexec/zte-miniolt/lib/libctsgw.so
+OEM_DIR=/etc/zte-miniolt
+OEM_BIN="$OEM_DIR/xpondrvARM32.bin"
+OEM_LOADER="$OEM_DIR/lib/ld-linux-armhf.so.3"
+WORKDIR=/var/run/zte-miniolt
+OLT_OWNER_LOCK="${OLT_OWNER_LOCK:-/var/lock/ferro-olt-owner.lock}"
+OLT_OWNER_FLOCK="${OLT_OWNER_FLOCK:-${OLT_OWNER_LOCK}.flock}"
+
+miniolt_owner_lock_read_competitor() {
+	local cur_owner="" cur_pid="" line
+	[ -f "$OLT_OWNER_LOCK" ] || return 1
+
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			owner=*) cur_owner="${line#owner=}" ;;
+			pid=*) cur_pid="${line#pid=}" ;;
+		esac
+	done < "$OLT_OWNER_LOCK"
+
+	case "$cur_pid" in
+		''|*[!0-9]*)
+			logger -t zte-miniolt -p daemon.err "OLT_LOCK_IO_ERROR: invalid PID in $OLT_OWNER_LOCK; refusing start"
+			return 0
+			;;
+	esac
+	if [ -z "$cur_owner" ]; then
+		logger -t zte-miniolt -p daemon.err "OLT_LOCK_IO_ERROR: missing owner in $OLT_OWNER_LOCK; refusing start"
+		return 0
+	fi
+	[ "$cur_owner" = "zte-miniolt" ] && return 1
+	if [ "$cur_pid" -gt 0 ] 2>/dev/null && kill -0 "$cur_pid" 2>/dev/null; then
+		logger -t zte-miniolt -p daemon.err "OLT_OWNER_CONFLICT: /dev/peripheral held by $cur_owner (pid=$cur_pid); refusing zte-miniolt start"
+		return 0
+	fi
+	# Read-only: leave stale-lock reclamation to run-miniolt.sh under flock.
+	return 1
+}
+
+miniolt_owner_lock_held_by_competitor() {
+	if command -v flock >/dev/null 2>&1; then
+		mkdir -p "$(dirname "$OLT_OWNER_FLOCK")" 2>/dev/null || true
+		(
+			flock 9 || exit 2
+			miniolt_owner_lock_read_competitor && exit 0
+			exit 10
+		) 9>"$OLT_OWNER_FLOCK"
+		[ "$?" -eq 10 ] && return 1
+		return 0
+	fi
+	miniolt_owner_lock_read_competitor
+}
+
+EXTRA_COMMANDS="ready"
+EXTRA_HELP="	ready	Check if companion mini-OLT hardware and imported runtime files are ready"
+
+find_miniolt_sysfs() {
+	local d
+	for d in /sys/bus/spi/drivers/zx279201/*; do
+		if [ -r "$d/fttr_ctrl" ] || [ -r "$d/miniolt_serdes" ]; then
+			printf '%s' "$d"
+			return 0
+		fi
+	done
+	return 1
+}
+
+assert_laser_off() {
+	local d
+	d="$(find_miniolt_sysfs 2>/dev/null)" || return 0
+	[ -w "$d/fttr_ctrl" ] && echo 'tx_disable=1' > "$d/fttr_ctrl" 2>/dev/null || true
+}
+
+miniolt_check_prereqs() {
+	find_miniolt_sysfs >/dev/null || return 1
+	[ -x "$SUPERVISOR" ] || return 1
+	[ -f "$SHIM_LIB" ] || return 1
+	[ -f "$OEM_BIN" ] && [ ! -L "$OEM_BIN" ] && [ -x "$OEM_BIN" ] || return 1
+	[ -f "$OEM_LOADER" ] && [ ! -L "$OEM_LOADER" ] && [ -x "$OEM_LOADER" ] || return 1
+	return 0
+}
+
+ready() {
+	miniolt_check_prereqs
+}
+
+start_service() {
+	local enabled
+	find_miniolt_sysfs >/dev/null || return 0
+	if [ "$1" != "manual" ]; then
+		enabled="$(uci -q get zte-miniolt.main.enabled || echo 0)"
+		[ "$enabled" = "1" ] || return 0
+	fi
+	if miniolt_owner_lock_held_by_competitor; then
+		return 1
+	fi
+	if ! miniolt_check_prereqs; then
+		assert_laser_off
+		logger -t zte-miniolt "prerequisites missing; run 'zte-miniolt-ctl import-oem <dir>' first"
+		return 1
+	fi
+
+	procd_open_instance
+	procd_set_param command "$SUPERVISOR"
+	procd_set_param respawn 3600 10 3
+	procd_close_instance
+}
+
+stop_service() {
+	miniolt_owner_lock_held_by_competitor && return 0
+	assert_laser_off
+	local p
+	for p in /sys/class/net/fttr0/device/fttr_gem_list /sys/class/net/fttr0/fttr_gem_list; do
+		if [ -w "$p" ]; then
+			echo '' > "$p" 2>/dev/null || true
+			break
+		fi
+	done
+	if [ -w /sys/devices/platform/soc/19000000.ethernet/fttr_enable ]; then
+		echo '0' > /sys/devices/platform/soc/19000000.ethernet/fttr_enable 2>/dev/null || true
+	fi
+	rm -f "$WORKDIR/state.json" "$WORKDIR/state.json.tmp" 2>/dev/null || true
+	if [ -d /sys/class/net/fttr0 ]; then
+		ip link set dev fttr0 nomaster down >/dev/null 2>&1 || true
+	fi
+	if [ -d /sys/class/net/mini-olt ]; then
+		ip link set dev mini-olt down >/dev/null 2>&1 || true
+	fi
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "zte-miniolt"
+}
