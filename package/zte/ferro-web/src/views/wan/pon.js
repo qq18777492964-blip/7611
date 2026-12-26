@@ -301,9 +301,9 @@ export async function renderPonTab(ctx) {
 
     const modeSel = mkSel(modes.map((m) => [m, MODE_LBL[m] || m.toUpperCase()]), initMode, dis);
     const opIdSel = mkSel(OPTS.opId, String(pon.operator_id || '').trim().toUpperCase(), dis);
-    const loidIn = mkIn(cleanCli(pon.loid), cleanCli(fac.loid) || '电信/联通注册账号（≤24 字节）', dis);
+    const loidIn = mkIn(cleanCli(pon.loid), cleanCli(fac.loid) || '广西移动 LOID（≤24 字节）', dis);
     const loidPass = mkSecret(Boolean(pon.has_loid_password), '≤12 字节，无要求留空', dis);
-    const regId = mkSecret(Boolean(pon.has_registration_id), '移动 XG-PON，≤36 字节或 72 位 Hex', dis);
+    const regId = mkSecret(Boolean(pon.has_registration_id), '广西移动 XG-PON Password，≤36 字节或 72 位 Hex', dis);
     const snIn = mkIn(cleanCli(pon.serial_number), cleanCli(fac.sn) ? `出厂 SN (${cleanCli(fac.sn)})` : 'ZTEG12345678', dis);
     const macIn = mkIn(cleanCli(pon.macaddr), facMac ? `出厂 MAC (${facMac})` : 'AA:BB:CC:11:22:33', dis, { style: { flex: '1', minWidth: '0' } });
 
@@ -410,12 +410,54 @@ export async function renderPonTab(ctx) {
       }
     };
 
+    const moreDetails = h('details', { class: 'details-card' },
+      h('summary', null, h('span', null, '其余 PON 参数与高级设置（点击展开）'), h('span', { class: 'hint' }, '运营商规范 · LOID 密码 · 设备克隆 · 高级微调')),
+      h('div', { class: 'details-body stack', style: { gap: '16px' } },
+        h('div', { class: 'stack', style: { gap: '10px' } },
+          h('strong', { style: { fontSize: '13.5px' } }, '其余认证参数'),
+          h('div', { class: 'form-grid' },
+            renderField('运营商规范', opIdSel),
+            renderField('LOID 认证密码', loidPass.node))),
+        h('div', { class: 'stack', style: { gap: '10px', paddingTop: '14px', borderTop: '1px solid var(--line)' } },
+          h('div', { class: 'spread', style: { gap: '8px', flexWrap: 'wrap' } },
+            h('strong', { style: { fontSize: '13.5px' } }, '设备克隆与 OMCI 标识'),
+            renderButton('补全空白出厂标识', 'btn-sm', fillFactory, { disabled: dis })),
+          h('div', { class: 'form-grid' },
+            renderField('厂商代码 (Vendor ID)', vendorIn, '4 位字符，留空按 SN 派生'),
+            renderField('设备型号 (Equipment ID)', equipIn, '≤20 字符'),
+            renderField('硬件版本号', hwIn, '≤14 字符'),
+            renderField('固件版本（槽 A）', swAIn, '≤14 字符'),
+            renderField('固件版本（槽 B）', swBIn, '≤14 字符'),
+            renderField('上报千兆口数', geIn, '1–8'),
+            renderField('OMCC 协议版本', omccSel, '卡 O5 可切 0xa0'))),
+        h('div', { class: 'stack', style: { gap: '14px', paddingTop: '14px', borderTop: '1px solid var(--line)' } },
+          h('div', { class: 'spread', style: { gap: '8px', flexWrap: 'wrap' } },
+            h('div', { class: 'stack', style: { gap: '2px' } },
+              h('strong', { style: { fontSize: '13.5px' } }, '高级协议微调与兼容选项'),
+              h('span', { class: 'hint' }, '日常开局无需改动；XG-PON 卡 O5 时可试用推荐组合。')),
+            renderButton('填入 XG-PON 兼容推荐值', 'btn-sm', fillXgpon, { disabled: dis })),
+          h('div', { class: 'grid-2', style: { gap: '10px' } },
+            renderSwitchRow('开机加载 BOSA 校准表', '建议开启', autoCalChk),
+            renderSwitchRow('关闭 ME 332 增强安全', '仅老旧局端排障', disEnhChk)),
+          h('div', { class: 'form-grid' },
+            renderField('ME 332 协商模式', enhSel),
+            renderField('ME 332 PSK', enhPsk.node, '仅 sn_sn / zero / 32 位 Hex'),
+            renderField('OMCI 发送通道', txSel),
+            renderField('OMCI 密钥激活时机', ikSel),
+            renderField('光口接口名', devIn),
+            renderField('BOSA I2C 总线号', i2cIn)),
+          eponBox)));
+
     formHost.appendChild(h('form', {
       class: 'stack',
       onSubmit: async (ev) => {
         ev.preventDefault(); clearEl(errHost);
         const ve = validate();
-        if (ve) { errHost.appendChild(renderAlert('warn', '参数校验未通过', ve)); return; }
+        if (ve) {
+          if (!/^(SN |克隆 MAC|LOID 最多|Registration ID)/.test(ve)) moreDetails.open = true;
+          errHost.appendChild(renderAlert('warn', '参数校验未通过', ve));
+          return;
+        }
         const risks = [];
         if (modeSel.value !== initMode) risks.push(`变更制式（${initMode.toUpperCase()} → ${modeSel.value.toUpperCase()}）将重初始化光口`);
         if (!initDisEnh && disEnhChk.checked) risks.push('关闭 ME 332 增强安全仅用于老旧局端排障');
@@ -425,50 +467,19 @@ export async function renderPonTab(ctx) {
     },
     errHost,
     renderCard(
-      mkHead('运营商认证', null, saveBtn),
+      mkHead('广西移动 PON 专属配置', null, saveBtn),
       h('div', { class: 'form-grid' },
         renderField('工作制式', modeSel),
-        renderField('运营商规范', opIdSel),
-        renderField('宽带逻辑标识 (LOID)', loidIn),
-        renderField('LOID 认证密码', loidPass.node),
-        renderField('Registration ID', regId.node),
         renderField('光猫序列号 (SN)', snIn),
         renderField('光口克隆 MAC', h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '8px' } }, macIn,
           renderButton('清空用出厂', 'btn-sm', () => {
             macIn.value = '';
             ctx.store.toast('已清空草稿，点击「保存并应用」恢复出厂 MAC', 'info');
-          }, { disabled: dis, style: { height: '38px', flex: 'none' } })), facMac ? `出厂 MAC：${facMac}` : '留空用出厂 MAC')),
-      h('div', { class: 'spread', style: { gap: '10px', flexWrap: 'wrap' } },
-        h('span', null, dis ? '只读回放已锁定写入' : '修改完成后点击右上角「保存并应用」生效'),
-        renderButton('补全空白出厂标识', 'btn-sm', fillFactory, { disabled: dis }))),
-    h('details', { class: 'details-card' },
-      h('summary', null, h('span', null, '设备克隆与 OMCI 标识'), h('span', { class: 'hint' }, 'Vendor · 型号 · 版本 · OMCC')),
-      h('div', { class: 'details-body' },
-        h('div', { class: 'form-grid' },
-          renderField('厂商代码 (Vendor ID)', vendorIn, '4 位字符，留空按 SN 派生'),
-          renderField('设备型号 (Equipment ID)', equipIn, '≤20 字符'),
-          renderField('硬件版本号', hwIn, '≤14 字符'),
-          renderField('固件版本（槽 A）', swAIn, '≤14 字符'),
-          renderField('固件版本（槽 B）', swBIn, '≤14 字符'),
-          renderField('上报千兆口数', geIn, '1–8'),
-          renderField('OMCC 协议版本', omccSel, '卡 O5 可切 0xa0')))),
-    h('details', { class: 'details-card' },
-      h('summary', null, h('span', null, '高级协议微调与兼容选项'), h('span', { class: 'hint' }, 'ME 332 · OMCI 通道 · 总线')),
-      h('div', { class: 'details-body stack', style: { gap: '14px' } },
-        h('div', { class: 'spread', style: { gap: '8px' } },
-          h('span', { class: 'hint' }, '日常开局无需改动；XG-PON 卡 O5 时可试用推荐组合。'),
-          renderButton('填入 XG-PON 兼容推荐值', 'btn-sm', fillXgpon, { disabled: dis })),
-        h('div', { class: 'grid-2', style: { gap: '10px' } },
-          renderSwitchRow('开机加载 BOSA 校准表', '建议开启', autoCalChk),
-          renderSwitchRow('关闭 ME 332 增强安全', '仅老旧局端排障', disEnhChk)),
-        h('div', { class: 'form-grid' },
-          renderField('ME 332 协商模式', enhSel),
-          renderField('ME 332 PSK', enhPsk.node, '仅 sn_sn / zero / 32 位 Hex'),
-          renderField('OMCI 发送通道', txSel),
-          renderField('OMCI 密钥激活时机', ikSel),
-          renderField('光口接口名', devIn),
-          renderField('BOSA I2C 总线号', i2cIn)),
-        eponBox))));
+          }, { disabled: dis, style: { height: '38px', flex: 'none' } })), facMac ? `出厂 MAC：${facMac}` : '留空用出厂 MAC'),
+        renderField('注册密码 / Password (Registration ID)', regId.node),
+        renderField('宽带逻辑标识 (LOID)', loidIn)),
+      h('span', { class: 'hint' }, dis ? '只读回放已锁定写入' : '仅展示广西移动常用项；其他参数已折叠在下方，需要使用时点击展开。修改后点击右上角「保存并应用」生效')),
+    moreDetails));
 
     const diags = [['omci_capture', 'OMCI 实时抓包'], ['events', 'PON 事件日志'], ['peers', '同口 ONU 探测']];
     const ops = [
