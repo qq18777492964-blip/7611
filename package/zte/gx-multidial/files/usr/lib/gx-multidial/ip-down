@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Invoked by pppd: $1=iface $2=tty $3=speed $4=local_ip $5=remote_ip $6=ipparam
+
+IFACE="$1"
+ID="$6"
+RUN_DIR="/var/run/gx-pppoe"
+
+case "$ID" in
+	''|*[!0-9]*) exit 0 ;;
+esac
+
+mkdir -p "$RUN_DIR"
+TMP="${RUN_DIR}/acct_${ID}.state.tmp.$$"
+NOW="$(date +%s 2>/dev/null || echo 0)"
+cat > "$TMP" <<EOF
+STATUS=down
+IFACE=${IFACE}
+LOCAL_IP=
+REMOTE_IP=
+DOWN_TS=${NOW}
+EOF
+mv -f "$TMP" "${RUN_DIR}/acct_${ID}.state"
+exit 0

@@ -1,0 +1,366 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Guangxi CMCC PON identity switcher & automated OLT registration rotation daemon.
+
+CONF_DIR="/etc/gx-multidial"
+SETTINGS="${CONF_DIR}/settings.conf"
+PROFILES_FILE="${CONF_DIR}/pon_profiles.tsv"
+RUN_DIR="/var/run/gx-pppoe"
+ROT_PID="${RUN_DIR}/rotate.pid"
+ROT_STATUS="${RUN_DIR}/rotate.status"
+ROT_RESULTS="${RUN_DIR}/rotate_results.tsv"
+
+mkdir -p "$CONF_DIR" "$RUN_DIR"
+[ -f "$PROFILES_FILE" ] || printf '#ID\tREMARK\tMODE\tSN\tMAC\tPASSWORD\tLOID\tEQUIP\tHW_VER\tSW_VER\tPPPOE_USER\tPPPOE_PASS\tVLAN\n' > "$PROFILES_FILE"
+
+DEFAULT_VLAN=66
+ROTATE_WAIT_SEC=45
+ROTATE_HOLD_SEC=20
+ROTATE_DIAL_BOUND=1
+[ -f "$SETTINGS" ] && . "$SETTINGS"
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_valid_mode() {
+	case "$1" in
+		xgpon|gpon|xgspon|epon|10gepon_asym|10gepon_sym) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+is_pid_alive() {
+	[ -f "$1" ] || return 1
+	p="$(cat "$1" 2>/dev/null || true)"
+	is_uint "$p" || return 1
+	kill -0 "$p" 2>/dev/null
+}
+
+parse_ponctl() {
+	raw="$(/usr/sbin/zte-ponctl status 2>/dev/null || true)"
+	mode="$(printf '%s\n' "$raw" | sed -n 's/^PON Mode \/ State[[:space:]]*:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n1)"
+	o_state="$(printf '%s\n' "$raw" | sed -n 's/^PON Mode \/ State[[:space:]]*:[[:space:]]*[^[:space:]]*[[:space:]]*->[[:space:]]*\([^(]*\).*/\1/p' | head -n1 | sed 's/[[:space:]]*$//')"
+	onu_id="$(printf '%s\n' "$raw" | sed -n 's/^ONU-ID \/ EqD[[:space:]]*:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n1)"
+	rx_dbm="$(printf '%s\n' "$raw" | sed -n 's/^Optical .*RX=\([-0-9.]*\).*/\1/p' | head -n1)"
+	tx_dbm="$(printf '%s\n' "$raw" | sed -n 's/^Optical .*TX=\([-0-9.]*\).*/\1/p' | head -n1)"
+	bosa="$(printf '%s\n' "$raw" | sed -n 's/^Optical \([^[:space:]:]*\)[[:space:]]*:.*/\1/p' | head -n1)"
+	svc_ready="$(printf '%s\n' "$raw" | sed -n 's/^Datapath .*service_ready=\([0-9]*\).*/\1/p' | head -n1)"
+	olt_vendor="$(printf '%s\n' "$raw" | sed -n 's/^Daemon Status[[:space:]]*:[[:space:]]*//p' | head -n1 | jq -r '.olt_vendor_id // ""' 2>/dev/null || true)"
+	auth_str="$(printf '%s\n' "$raw" | sed -n 's/^Active SN \/ LOID.*(auth=\([^)]*\)).*/\1/p' | head -n1)"
+
+	printf '%s\n' "$raw" > /dev/null
+	export P_MODE="${mode:-}"
+	export P_STATE="${o_state:-UNKNOWN}"
+	export P_ONU="${onu_id:-}"
+	export P_RX="${rx_dbm:-}"
+	export P_TX="${tx_dbm:-}"
+	export P_BOSA="${bosa:-}"
+	export P_SVC="${svc_ready:-0}"
+	export P_OLT="${olt_vendor:-}"
+	export P_AUTH="${auth_str:-}"
+}
+
+cmd_pon_status_json() {
+	parse_ponctl
+	cfg_mode="$(uci -q get pon.main.mode || echo xgpon)"
+	cfg_sn="$(uci -q get pon.main.serial_number || true)"
+	cfg_mac="$(uci -q get pon.main.macaddr || true)"
+	cfg_loid="$(uci -q get pon.main.loid || true)"
+	cfg_reg="$(uci -q get pon.main.registration_id || true)"
+	has_reg=false
+	[ -n "$cfg_reg" ] && has_reg=true
+	cfg_op="$(uci -q get pon.main.operator_id || true)"
+	cfg_eq="$(uci -q get pon.main.equipment_id || true)"
+	cfg_hw="$(uci -q get pon.main.hardware_version || true)"
+	cfg_sw="$(uci -q get pon.main.software_version_a || true)"
+	cfg_en="$(uci -q get pon.main.enabled || echo 1)"
+
+	jq -n \
+		--arg mode "${P_MODE:-$cfg_mode}" \
+		--arg o_state "${P_STATE}" \
+		--arg onu_id "${P_ONU}" \
+		--arg rx_dbm "${P_RX}" \
+		--arg tx_dbm "${P_TX}" \
+		--arg bosa "${P_BOSA}" \
+		--arg service_ready "${P_SVC}" \
+		--arg olt_vendor "${P_OLT}" \
+		--arg auth "${P_AUTH}" \
+		--arg cfg_mode "$cfg_mode" \
+		--arg cfg_sn "$cfg_sn" \
+		--arg cfg_mac "$cfg_mac" \
+		--arg cfg_loid "$cfg_loid" \
+		--argjson has_registration_id "$has_reg" \
+		--arg cfg_operator_id "$cfg_op" \
+		--arg cfg_equipment_id "$cfg_eq" \
+		--arg cfg_hw_ver "$cfg_hw" \
+		--arg cfg_sw_ver "$cfg_sw" \
+		--arg cfg_enabled "$cfg_en" \
+		'{
+			mode: $mode,
+			o_state: $o_state,
+			online: ($o_state | test("^O5\\b|LINK_UP|REGISTERED"; "i")),
+			onu_id: $onu_id,
+			rx_dbm: $rx_dbm,
+			tx_dbm: $tx_dbm,
+			bosa: $bosa,
+			service_ready: ($service_ready == "1"),
+			olt_vendor: $olt_vendor,
+			auth: $auth,
+			config: {
+				enabled: ($cfg_enabled != "0"),
+				mode: $cfg_mode,
+				serial_number: $cfg_sn,
+				macaddr: $cfg_mac,
+				loid: $cfg_loid,
+				has_registration_id: $has_registration_id,
+				operator_id: $cfg_operator_id,
+				equipment_id: $cfg_equipment_id,
+				hardware_version: $cfg_hw_ver,
+				software_version: $cfg_sw_ver
+			}
+		}'
+}
+
+cmd_apply() {
+	mode="${1:-xgpon}"
+	sn="${2:-}"
+	mac="${3:-}"
+	password="${4:-}"
+	loid="${5:-}"
+	equip="${6:-}"
+	hw_ver="${7:-}"
+	sw_ver="${8:-}"
+
+	is_valid_mode "$mode" || { echo "invalid mode: $mode" >&2; return 1; }
+	uci -q set pon.main.enabled='1'
+	uci -q set pon.main.mode="$mode"
+	uci -q set pon.main.operator_id='CMCC'
+	uci -q set pon.main.oam_operator='cmcc'
+
+	if [ -n "$sn" ]; then
+		uci -q set pon.main.serial_number="$sn"
+		if [ "${#sn}" -eq 12 ]; then
+			vendor="$(printf '%s' "$sn" | cut -c1-4 | tr 'a-z' 'A-Z')"
+			uci -q set pon.main.vendor_id="$vendor"
+		fi
+	fi
+	if [ -n "$mac" ]; then
+		uci -q set pon.main.macaddr="$mac"
+	else
+		uci -q delete pon.main.macaddr 2>/dev/null || true
+	fi
+	if [ "$password" = "__CLEAR__" ]; then
+		uci -q delete pon.main.registration_id 2>/dev/null || true
+	elif [ -n "$password" ]; then
+		uci -q set pon.main.registration_id="$password"
+	fi
+	if [ -n "$loid" ]; then
+		uci -q set pon.main.loid="$loid"
+	else
+		uci -q delete pon.main.loid 2>/dev/null || true
+	fi
+	[ -n "$equip" ] && uci -q set pon.main.equipment_id="$equip"
+	[ -n "$hw_ver" ] && uci -q set pon.main.hardware_version="$hw_ver"
+	if [ -n "$sw_ver" ]; then
+		uci -q set pon.main.software_version_a="$sw_ver"
+		uci -q set pon.main.software_version_b="$sw_ver"
+	fi
+	uci commit pon
+
+	[ -x /etc/init.d/zte-pon-mac ] && /etc/init.d/zte-pon-mac restart >/dev/null 2>&1 || true
+	[ -x /etc/init.d/zte-pond ] && /etc/init.d/zte-pond restart >/dev/null 2>&1 || true
+	echo "applied mode=$mode sn=$sn"
+}
+
+cmd_switch() {
+	id="$1"
+	is_uint "$id" || { echo "invalid profile id" >&2; return 1; }
+	row="$(awk -F'\t' -v id="$id" '!/^#/ && $1 == id { print; exit }' "$PROFILES_FILE")"
+	[ -n "$row" ] || { echo "profile $id not found" >&2; return 1; }
+	IFS="$(printf '\t')" read -r _r_id remark mode sn mac password loid equip hw_ver sw_ver p_user p_pass p_vlan <<EOF
+$row
+EOF
+	[ -z "$mode" ] && mode="xgpon"
+	[ -z "$password" ] && password="__CLEAR__"
+	cmd_apply "$mode" "$sn" "$mac" "$password" "$loid" "$equip" "$hw_ver" "$sw_ver"
+}
+
+cleanup_probe_ppp() {
+	if [ -f "${RUN_DIR}/probe999.pid" ]; then
+		pp="$(cat "${RUN_DIR}/probe999.pid" 2>/dev/null || true)"
+		if is_uint "$pp" && kill -0 "$pp" 2>/dev/null; then
+			kill -TERM "$pp" 2>/dev/null || true
+			sleep 1
+			kill -0 "$pp" 2>/dev/null && kill -KILL "$pp" 2>/dev/null || true
+		fi
+		rm -f "${RUN_DIR}/probe999.pid"
+	fi
+	ip link del gxmv999 2>/dev/null || true
+	rm -f "${RUN_DIR}/probe999.log"
+}
+
+probe_bound_pppoe() {
+	user="$1"
+	pass="$2"
+	vlan="$3"
+	[ -n "$user" ] && [ -n "$pass" ] || { printf ''; return 0; }
+	is_uint "$vlan" || vlan="$DEFAULT_VLAN"
+
+	ip link set pon up 2>/dev/null || true
+	parent="pon"
+	if [ "$vlan" -gt 0 ] && [ "$vlan" -le 4094 ]; then
+		parent="pon.${vlan}"
+		if ! ip link show "$parent" >/dev/null 2>&1; then
+			ip link add link pon name "$parent" type vlan id "$vlan" 2>/dev/null || true
+		fi
+		ip link set "$parent" up 2>/dev/null || true
+	fi
+
+	cleanup_probe_ppp
+	ip link add link "$parent" name gxmv999 type macvlan mode private 2>/dev/null || \
+		ip link add link "$parent" name gxmv999 type macvlan mode vepa 2>/dev/null || { printf 'macvlan_fail'; return 0; }
+	ip link set gxmv999 up 2>/dev/null || true
+
+	sh -c '
+		pf="$1"; shift
+		echo $$ > "$pf"
+		exec /usr/sbin/pppd nodetach "$@"
+	' _ "${RUN_DIR}/probe999.pid" \
+		plugin pppoe.so nic-gxmv999 \
+		user "$user" password "$pass" \
+		unit 999 nodefaultroute noipdefault noauth \
+		maxfail 1 persist holdoff 5 mtu 1492 mru 1492 \
+		logfile "${RUN_DIR}/probe999.log" \
+		>/dev/null 2>&1 &
+
+	ip_addr=""
+	w=0
+	while [ "$w" -lt 15 ]; do
+		ip_addr="$(ip -4 -o addr show dev ppp999 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
+		[ -n "$ip_addr" ] && break
+		sleep 1
+		w=$((w + 1))
+	done
+	cleanup_probe_ppp
+	printf '%s' "${ip_addr:-dial_fail}"
+}
+
+cmd_rotate_start() {
+	if is_pid_alive "$ROT_PID"; then
+		echo "rotation already running"
+		return 0
+	fi
+	: > "$ROT_RESULTS"
+	(
+		echo "$$" > "$ROT_PID"
+		trap 'cleanup_probe_ppp; rm -f "$ROT_PID"; echo "IDLE" > "$ROT_STATUS"; exit 0' INT TERM EXIT
+		[ -f "$SETTINGS" ] && . "$SETTINGS"
+		wait_sec="${ROTATE_WAIT_SEC:-45}"
+		hold_sec="${ROTATE_HOLD_SEC:-20}"
+		dial_bound="${ROTATE_DIAL_BOUND:-1}"
+		is_uint "$wait_sec" || wait_sec=45
+		is_uint "$hold_sec" || hold_sec=20
+
+		awk -F'\t' '!/^#/ && NF >= 4 { print }' "$PROFILES_FILE" | while IFS="$(printf '\t')" read -r id remark mode sn mac password loid equip hw_ver sw_ver p_user p_pass p_vlan; do
+			is_uint "$id" || continue
+			[ -z "$mode" ] && mode="xgpon"
+			echo "RUNNING:${id}:${sn}:switching" > "$ROT_STATUS"
+			t0="$(date +%s 2>/dev/null || echo 0)"
+			cmd_apply "$mode" "$sn" "$mac" "${password:-__CLEAR__}" "$loid" "$equip" "$hw_ver" "$sw_ver" >/dev/null 2>&1 || true
+
+			ok="超时"
+			onu=""
+			rx=""
+			elapsed=0
+			while [ "$elapsed" -lt "$wait_sec" ]; do
+				sleep 2
+				elapsed=$((elapsed + 2))
+				parse_ponctl
+				onu="$P_ONU"
+				rx="$P_RX"
+				if printf '%s' "$P_STATE" | grep -Eqi '^O5\b|LINK_UP|REGISTERED'; then
+					ok="O5成功"
+					break
+				fi
+				echo "RUNNING:${id}:${sn}:wait_${elapsed}s(${P_STATE})" > "$ROT_STATUS"
+			done
+
+			dial_ip=""
+			if [ "$ok" = "O5成功" ] && [ "$dial_bound" = "1" ] && [ -n "$p_user" ] && [ -n "$p_pass" ]; then
+				echo "RUNNING:${id}:${sn}:dialing_pppoe" > "$ROT_STATUS"
+				dial_ip="$(probe_bound_pppoe "$p_user" "$p_pass" "${p_vlan:-$DEFAULT_VLAN}")"
+			fi
+
+			t1="$(date +%s 2>/dev/null || echo 0)"
+			ts="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '')"
+			cost="$((t1 - t0))"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+				"$id" "$remark" "$sn" "$ok" "$onu" "$rx" "$dial_ip" "${cost}s" "$ts" >> "$ROT_RESULTS"
+
+			if [ "$hold_sec" -gt 0 ]; then
+				echo "RUNNING:${id}:${sn}:hold_${hold_sec}s" > "$ROT_STATUS"
+				sleep "$hold_sec"
+			fi
+		done
+		echo "DONE" > "$ROT_STATUS"
+	) >/dev/null 2>&1 &
+	echo "rotation started"
+}
+
+cmd_rotate_stop() {
+	if [ -f "$ROT_PID" ]; then
+		pid="$(cat "$ROT_PID" 2>/dev/null || true)"
+		if is_uint "$pid" && kill -0 "$pid" 2>/dev/null; then
+			kill -TERM "$pid" 2>/dev/null || true
+			sleep 1
+			kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+		fi
+		rm -f "$ROT_PID"
+	fi
+	cleanup_probe_ppp
+	echo "STOPPED" > "$ROT_STATUS"
+	echo "rotation stopped"
+}
+
+cmd_rotate_status_json() {
+	running=false
+	is_pid_alive "$ROT_PID" && running=true
+	st="$(cat "$ROT_STATUS" 2>/dev/null || echo IDLE)"
+	res_json="[]"
+	if [ -s "$ROT_RESULTS" ]; then
+		res_json="$(awk -F'\t' 'NF >= 4 { print }' "$ROT_RESULTS" | jq -Rcs '
+			split("\n") | map(select(length > 0) | split("\t") | {
+				id: (.[0] // ""),
+				remark: (.[1] // ""),
+				sn: (.[2] // ""),
+				result: (.[3] // ""),
+				onu_id: (.[4] // ""),
+				rx_dbm: (.[5] // ""),
+				pppoe_ip: (.[6] // ""),
+				elapsed: (.[7] // ""),
+				ts: (.[8] // "")
+			})' 2>/dev/null || echo '[]')"
+	fi
+	jq -n \
+		--argjson running "$running" \
+		--arg status "$st" \
+		--argjson results "$res_json" \
+		'{running:$running, status:$status, results:$results}'
+}
+
+case "${1:-}" in
+	pon-status-json) cmd_pon_status_json ;;
+	apply) shift; cmd_apply "$@" ;;
+	switch) shift; cmd_switch "$@" ;;
+	rotate-start) cmd_rotate_start ;;
+	rotate-stop) cmd_rotate_stop ;;
+	rotate-status-json) cmd_rotate_status_json ;;
+	*)
+		echo "Usage: $0 {pon-status-json|apply ...|switch <id>|rotate-start|rotate-stop|rotate-status-json}" >&2
+		exit 2
+		;;
+esac

@@ -1,0 +1,95 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# First-boot setup for G7615AV5 GX-Lite multi-account firmware.
+
+[ "$(uci -q get system.@system[0].gx_lite_init 2>/dev/null || true)" = "1" ] && exit 0
+
+# Disable ferro-apid if present so uhttpd owns :80 with minimal RAM footprint.
+if [ -x /etc/init.d/ferro-apid ]; then
+	/etc/init.d/ferro-apid stop 2>/dev/null || true
+	/etc/init.d/ferro-apid disable 2>/dev/null || true
+fi
+
+# Configure uhttpd to serve /www/gxlite with POSIX CGI API.
+mkdir -p /www/gxlite/cgi-bin /var/run/gx-pppoe /etc/gx-multidial
+if uci -q get uhttpd.main >/dev/null 2>&1; then
+	uci -q delete uhttpd.main.proxy_prefix
+	uci -q delete uhttpd.main.redirect_https
+	uci -q delete uhttpd.main.lua_prefix
+	uci -q delete uhttpd.main.ubus_prefix
+	uci -q delete uhttpd.main.error_page
+	uci -q delete uhttpd.main.listen_http
+	uci -q add_list uhttpd.main.listen_http='0.0.0.0:80'
+	uci -q add_list uhttpd.main.listen_http='[::]:80'
+	uci set uhttpd.main.home='/www/gxlite'
+	uci set uhttpd.main.cgi_prefix='/cgi-bin'
+	uci set uhttpd.main.index_page='index.html'
+	uci set uhttpd.main.no_dirlists='1'
+	uci set uhttpd.main.script_timeout='120'
+	uci set uhttpd.main.network_timeout='60'
+	uci commit uhttpd
+	if [ -x /etc/init.d/uhttpd ]; then
+		/etc/init.d/uhttpd enable 2>/dev/null || true
+		/etc/init.d/uhttpd restart 2>/dev/null || true
+	fi
+fi
+
+# Default Guangxi CMCC PON mode when unconfigured.
+if [ -f /etc/config/pon ]; then
+	if [ -z "$(uci -q get pon.main.serial_number)" ] && [ -z "$(uci -q get pon.main.loid)" ]; then
+		uci -q set pon.main.enabled='1'
+		uci -q set pon.main.mode='xgpon'
+		uci -q set pon.main.operator_id='CMCC'
+		uci -q set pon.main.oam_operator='cmcc'
+		uci -q commit pon
+	fi
+fi
+
+# Ensure basic management Wi-Fi is usable out of the box (user can change anytime).
+if [ -f /etc/config/wireless ]; then
+	for r in radio0 radio1; do
+		if uci -q get "wireless.${r}" >/dev/null 2>&1; then
+			cur_dis="$(uci -q get "wireless.${r}.disabled")"
+			if [ "$cur_dis" = "1" ] || [ -z "$cur_dis" ]; then
+				uci -q set "wireless.${r}.country=CN"
+				uci -q set "wireless.${r}.disabled=0"
+			fi
+		fi
+	done
+	if uci -q get wireless.default_radio0 >/dev/null 2>&1; then
+		if [ "$(uci -q get wireless.default_radio0.ssid)" = "OpenWrt" ] || [ -z "$(uci -q get wireless.default_radio0.ssid)" ]; then
+			uci -q set wireless.default_radio0.ssid='G7615AV5-GXLite'
+			uci -q set wireless.default_radio0.encryption='psk2'
+			uci -q set wireless.default_radio0.key='12345678'
+			uci -q set wireless.default_radio0.disabled='0'
+		fi
+	fi
+	if uci -q get wireless.default_radio1 >/dev/null 2>&1; then
+		if [ "$(uci -q get wireless.default_radio1.ssid)" = "OpenWrt" ] || [ -z "$(uci -q get wireless.default_radio1.ssid)" ]; then
+			uci -q set wireless.default_radio1.ssid='G7615AV5-GXLite-5G'
+			uci -q set wireless.default_radio1.encryption='psk2'
+			uci -q set wireless.default_radio1.key='12345678'
+			uci -q set wireless.default_radio1.disabled='0'
+		fi
+	fi
+	uci -q commit wireless
+fi
+
+# Panel WLAN LED trigger bound to phy0-ap0 netdev so green:wlan lights accurately.
+if uci -q get system.@system[0] >/dev/null 2>&1; then
+	uci -q set system.led_wlan='led'
+	uci -q set system.led_wlan.name='WLAN'
+	uci -q set system.led_wlan.sysfs='green:wlan'
+	uci -q set system.led_wlan.trigger='netdev'
+	uci -q set system.led_wlan.dev='phy0-ap0'
+	uci -q set system.led_wlan.mode='link tx rx'
+	uci -q set system.@system[0].gx_lite_init='1'
+	uci -q commit system
+fi
+
+# Use USTC mirror for fast OpenWrt 25.12 APK package access inside China.
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+	sed -i 's|https://downloads\.openwrt\.org/releases/|https://mirrors.ustc.edu.cn/openwrt/releases/|g' /etc/apk/repositories.d/distfeeds.list
+fi
+
+exit 0

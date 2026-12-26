@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+START=99
+STOP=10
+
+SETTINGS="/etc/gx-multidial/settings.conf"
+RUN_DIR="/var/run/gx-pppoe"
+
+start() {
+	mkdir -p "$RUN_DIR"
+	[ -f "$SETTINGS" ] && . "$SETTINGS"
+	if [ "${AUTO_DIAL_BOOT:-0}" = "1" ] && [ -x /usr/sbin/gx-pppoe-ctl ]; then
+		(
+			i=0
+			while [ "$i" -lt 45 ]; do
+				if /usr/sbin/zte-ponctl status 2>/dev/null | grep -q 'O5'; then
+					break
+				fi
+				sleep 1
+				i=$((i + 1))
+			done
+			/usr/sbin/gx-pppoe-ctl start-all >/dev/null 2>&1 || true
+		) &
+	fi
+}
+
+stop() {
+	[ -x /usr/sbin/gx-pon-rotate ] && /usr/sbin/gx-pon-rotate rotate-stop >/dev/null 2>&1 || true
+	[ -x /usr/sbin/gx-pppoe-ctl ] && /usr/sbin/gx-pppoe-ctl stop-all >/dev/null 2>&1 || true
+}

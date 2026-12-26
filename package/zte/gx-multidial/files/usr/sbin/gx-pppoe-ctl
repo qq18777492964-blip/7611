@@ -1,0 +1,327 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Concurrent macvlan PPPoE multi-account controller for G7615AV5 GX-Lite.
+
+CONF_DIR="/etc/gx-multidial"
+SETTINGS="${CONF_DIR}/settings.conf"
+ACCTS_FILE="${CONF_DIR}/pppoe_accounts.tsv"
+RUN_DIR="/var/run/gx-pppoe"
+IP_UP="/usr/lib/gx-multidial/ip-up"
+IP_DOWN="/usr/lib/gx-multidial/ip-down"
+
+mkdir -p "$CONF_DIR" "$RUN_DIR"
+[ -f "$ACCTS_FILE" ] || printf '#ID\tUSER\tPASS\tVLAN\tMAC\tREMARK\tENABLED\n' > "$ACCTS_FILE"
+
+DEFAULT_VLAN=66
+STAGGER_MS=800
+[ -f "$SETTINGS" ] && . "$SETTINGS"
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_valid_mac() {
+	printf '%s\n' "$1" | grep -Eq '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+}
+
+derive_mac() {
+	id="$1"
+	base_hex="$(cat /sys/class/net/br-lan/address /sys/class/net/pon/address 2>/dev/null | head -n1 | tr -d ':' | tr 'A-F' 'a-f')"
+	b1="67"
+	b2="78"
+	if [ "${#base_hex}" -ge 12 ]; then
+		b1="$(printf '%s' "$base_hex" | cut -c9-10)"
+		b2="$(printf '%s' "$base_hex" | cut -c11-12)"
+	fi
+	hi="$(((id / 65536) & 255))"
+	mid="$(((id / 256) & 255))"
+	lo="$((id & 255))"
+	# Locally-administered unicast MAC (02:xx:xx:xx:xx:xx)
+	printf '02:%s:%s:%02x:%02x:%02x' "$b1" "$b2" "$hi" "$mid" "$lo"
+}
+
+is_pid_alive() {
+	pidfile="$1"
+	[ -f "$pidfile" ] || return 1
+	pid="$(cat "$pidfile" 2>/dev/null || true)"
+	is_uint "$pid" || return 1
+	kill -0 "$pid" 2>/dev/null
+}
+
+write_state() {
+	id="$1"
+	status="$2"
+	iface="$3"
+	local_ip="$4"
+	remote_ip="$5"
+	tmp="${RUN_DIR}/acct_${id}.state.tmp.$$"
+	now="$(date +%s 2>/dev/null || echo 0)"
+	cat > "$tmp" <<EOF
+STATUS=${status}
+IFACE=${iface}
+LOCAL_IP=${local_ip}
+REMOTE_IP=${remote_ip}
+UPDATED_TS=${now}
+EOF
+	mv -f "$tmp" "${RUN_DIR}/acct_${id}.state"
+}
+
+ensure_parent_dev() {
+	vlan="$1"
+	ip link set pon up 2>/dev/null || true
+	if [ -z "$vlan" ] || [ "$vlan" = "0" ]; then
+		printf 'pon'
+		return 0
+	fi
+	dev="pon.${vlan}"
+	if ! ip link show "$dev" >/dev/null 2>&1; then
+		ip link add link pon name "$dev" type vlan id "$vlan" 2>/dev/null || return 1
+	fi
+	ip link set "$dev" up 2>/dev/null || return 1
+	printf '%s' "$dev"
+}
+
+sleep_ms() {
+	ms="$1"
+	is_uint "$ms" || ms=500
+	if [ "$ms" -le 0 ]; then
+		return 0
+	fi
+	if command -v usleep >/dev/null 2>&1; then
+		usleep "$((ms * 1000))" 2>/dev/null || sleep 1
+	else
+		sec="$(((ms + 999) / 1000))"
+		[ "$sec" -lt 1 ] && sec=1
+		sleep "$sec"
+	fi
+}
+
+get_row() {
+	id="$1"
+	awk -F'\t' -v id="$id" '!/^#/ && $1 == id { print; exit }' "$ACCTS_FILE"
+}
+
+cmd_start() {
+	id="$1"
+	is_uint "$id" || { echo "invalid id" >&2; return 1; }
+	row="$(get_row "$id")"
+	[ -n "$row" ] || { echo "account $id not found" >&2; return 1; }
+
+	pidfile="${RUN_DIR}/acct_${id}.pid"
+	if is_pid_alive "$pidfile"; then
+		echo "account $id already running"
+		return 0
+	fi
+
+	IFS="$(printf '\t')" read -r _r_id user pass vlan mac remark enabled <<EOF
+$row
+EOF
+	[ -n "$user" ] || { echo "empty username for id $id" >&2; return 1; }
+	if [ -z "$vlan" ]; then vlan="$DEFAULT_VLAN"; fi
+	is_uint "$vlan" || vlan="$DEFAULT_VLAN"
+	if [ "$vlan" -gt 4094 ]; then vlan="$DEFAULT_VLAN"; fi
+
+	if [ -z "$mac" ] || ! is_valid_mac "$mac"; then
+		mac="$(derive_mac "$id")"
+	fi
+
+	parent="$(ensure_parent_dev "$vlan")" || {
+		write_state "$id" "down" "pon.${vlan}" "" ""
+		echo "failed to prepare parent dev pon.${vlan}" >&2
+		return 1
+	}
+
+	mvdev="gxmv${id}"
+	ip link del "$mvdev" 2>/dev/null || true
+	if ! ip link add link "$parent" name "$mvdev" address "$mac" type macvlan mode private 2>/dev/null; then
+		ip link add link "$parent" name "$mvdev" address "$mac" type macvlan mode vepa 2>/dev/null || {
+			write_state "$id" "down" "$mvdev" "" ""
+			echo "failed to create macvlan $mvdev" >&2
+			return 1
+		}
+	fi
+	ip link set "$mvdev" up 2>/dev/null || true
+
+	unit="$((100 + id))"
+	if [ "$unit" -gt 990 ]; then unit="$((100 + (id % 800)))"; fi
+	logfile="${RUN_DIR}/acct_${id}.log"
+	: > "$logfile"
+	chmod 0600 "$logfile" 2>/dev/null || true
+
+	write_state "$id" "dialing" "ppp${unit}" "" ""
+
+	sh -c '
+		pf="$1"; shift
+		echo $$ > "$pf"
+		exec /usr/sbin/pppd nodetach "$@"
+	' _ "$pidfile" \
+		plugin pppoe.so "nic-${mvdev}" \
+		user "$user" password "$pass" \
+		unit "$unit" ipparam "$id" \
+		nodefaultroute noipdefault noauth \
+		lcp-echo-interval 15 lcp-echo-failure 4 \
+		persist maxfail 0 holdoff 10 \
+		mtu 1492 mru 1492 \
+		ip-up-script "$IP_UP" \
+		ip-down-script "$IP_DOWN" \
+		logfile "$logfile" \
+		linkname "gxacct_${id}" \
+		>/dev/null 2>&1 &
+
+	echo "started id=$id dev=$mvdev mac=$mac unit=ppp${unit}"
+}
+
+cmd_stop() {
+	id="$1"
+	is_uint "$id" || { echo "invalid id" >&2; return 1; }
+	pidfile="${RUN_DIR}/acct_${id}.pid"
+	if [ -f "$pidfile" ]; then
+		pid="$(cat "$pidfile" 2>/dev/null || true)"
+		if is_uint "$pid" && kill -0 "$pid" 2>/dev/null; then
+			kill -TERM "$pid" 2>/dev/null || true
+			i=0
+			while [ "$i" -lt 10 ]; do
+				kill -0 "$pid" 2>/dev/null || break
+				sleep_ms 100
+				i=$((i + 1))
+			done
+			kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+		fi
+		rm -f "$pidfile"
+	fi
+	ip link del "gxmv${id}" 2>/dev/null || true
+	write_state "$id" "stopped" "" "" ""
+	echo "stopped id=$id"
+}
+
+cmd_start_all() {
+	[ -f "$ACCTS_FILE" ] || return 0
+	count=0
+	awk -F'\t' '!/^#/ && NF >= 2 && ($7 == "" || $7 == "1") { print $1 }' "$ACCTS_FILE" | while read -r id; do
+		[ -n "$id" ] || continue
+		if [ "$count" -gt 0 ]; then
+			sleep_ms "$STAGGER_MS"
+		fi
+		cmd_start "$id" || true
+		count=$((count + 1))
+	done
+}
+
+cmd_stop_all() {
+	for pf in "${RUN_DIR}"/acct_*.pid; do
+		[ -f "$pf" ] || continue
+		base="$(basename "$pf")"
+		id="${base#acct_}"
+		id="${id%.pid}"
+		is_uint "$id" && cmd_stop "$id" >/dev/null 2>&1 || true
+	done
+	ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^gxmv[0-9]+$' | while read -r d; do
+		ip link del "$d" 2>/dev/null || true
+	done
+	echo "stopped all"
+}
+
+cmd_set_default() {
+	id="$1"
+	is_uint "$id" || { echo "invalid id" >&2; return 1; }
+	state="${RUN_DIR}/acct_${id}.state"
+	[ -f "$state" ] || { echo "account $id has no state" >&2; return 1; }
+	STATUS=""
+	IFACE=""
+	. "$state"
+	[ "$STATUS" = "online" ] && [ -n "$IFACE" ] || { echo "account $id is not online" >&2; return 1; }
+	ip route replace default dev "$IFACE" || return 1
+	if command -v nft >/dev/null 2>&1 && nft list chain inet fw4 srcnat_wan >/dev/null 2>&1; then
+		if ! nft list chain inet fw4 srcnat_wan 2>/dev/null | grep -q 'oifname "ppp1'; then
+			nft add rule inet fw4 srcnat_wan oifname "ppp1*" counter masquerade 2>/dev/null || true
+		fi
+	fi
+	echo "$id" > "${RUN_DIR}/default_acct"
+	echo "default route set to $IFACE (id=$id)"
+}
+
+cmd_status_json() {
+	now="$(date +%s 2>/dev/null || echo 0)"
+	def_id="$(cat "${RUN_DIR}/default_acct" 2>/dev/null || true)"
+	tmp_jsonl="${RUN_DIR}/.status.$$.jsonl"
+	: > "$tmp_jsonl"
+
+	awk -F'\t' '!/^#/ && NF >= 2 { print }' "$ACCTS_FILE" | while IFS="$(printf '\t')" read -r id user pass vlan mac remark enabled; do
+		is_uint "$id" || continue
+		[ -z "$vlan" ] && vlan="$DEFAULT_VLAN"
+		[ -z "$mac" ] && mac="$(derive_mac "$id")"
+		[ -z "$enabled" ] && enabled="1"
+
+		pidfile="${RUN_DIR}/acct_${id}.pid"
+		statefile="${RUN_DIR}/acct_${id}.state"
+		logfile="${RUN_DIR}/acct_${id}.log"
+
+		alive=0
+		is_pid_alive "$pidfile" && alive=1
+
+		STATUS="stopped"
+		IFACE=""
+		LOCAL_IP=""
+		REMOTE_IP=""
+		UP_TS=""
+		[ -f "$statefile" ] && . "$statefile"
+
+		if [ "$alive" = "0" ] && [ "$STATUS" = "online" -o "$STATUS" = "dialing" ]; then
+			STATUS="down"
+		fi
+		if [ "$alive" = "1" ] && [ "$STATUS" = "stopped" ]; then
+			STATUS="dialing"
+		fi
+
+		uptime_sec=0
+		if [ "$STATUS" = "online" ] && is_uint "$UP_TS" && [ "$UP_TS" -gt 0 ] && [ "$now" -ge "$UP_TS" ]; then
+			uptime_sec="$((now - UP_TS))"
+		fi
+
+		last_log=""
+		if [ -f "$logfile" ]; then
+			last_log="$(grep -v '^[[:space:]]*$' "$logfile" 2>/dev/null | tail -n 1 | cut -c1-160 || true)"
+			if [ -n "$pass" ]; then
+				last_log="$(printf '%s' "$last_log" | awk -v p="$pass" '{ gsub(p, "***"); print }')"
+			fi
+		fi
+
+		is_def=false
+		[ "$id" = "$def_id" ] && is_def=true
+
+		jq -cn \
+			--argjson id "$id" \
+			--arg username "$user" \
+			--arg vlan "$vlan" \
+			--arg mac "$mac" \
+			--arg remark "$remark" \
+			--arg enabled "$enabled" \
+			--arg status "$STATUS" \
+			--arg iface "$IFACE" \
+			--arg local_ip "$LOCAL_IP" \
+			--arg remote_ip "$REMOTE_IP" \
+			--argjson uptime_sec "$uptime_sec" \
+			--argjson is_default "$is_def" \
+			--arg last_log "$last_log" \
+			'{id:$id, username:$username, vlan:$vlan, mac:$mac, remark:$remark, enabled:($enabled=="1"), status:$status, iface:$iface, local_ip:$local_ip, remote_ip:$remote_ip, uptime_sec:$uptime_sec, is_default:$is_default, last_log:$last_log}' >> "$tmp_jsonl"
+	done
+
+	jq -cs '.' "$tmp_jsonl" 2>/dev/null || printf '[]\n'
+	rm -f "$tmp_jsonl"
+}
+
+case "${1:-}" in
+	start) shift; cmd_start "$@" ;;
+	stop) shift; cmd_stop "$@" ;;
+	start-all) cmd_start_all ;;
+	stop-all) cmd_stop_all ;;
+	set-default) shift; cmd_set_default "$@" ;;
+	status-json) cmd_status_json ;;
+	*)
+		echo "Usage: $0 {start <id>|stop <id>|start-all|stop-all|set-default <id>|status-json}" >&2
+		exit 2
+		;;
+esac

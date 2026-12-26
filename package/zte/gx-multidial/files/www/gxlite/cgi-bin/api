@@ -1,0 +1,389 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# POSIX CGI JSON API for G7615AV5 GX-Lite multi-account console.
+
+CONF_DIR="/etc/gx-multidial"
+SETTINGS="${CONF_DIR}/settings.conf"
+ACCTS_FILE="${CONF_DIR}/pppoe_accounts.tsv"
+PROFILES_FILE="${CONF_DIR}/pon_profiles.tsv"
+mkdir -p "$CONF_DIR" /var/run/gx-pppoe
+
+[ -f "$ACCTS_FILE" ] || printf '#ID\tUSER\tPASS\tVLAN\tMAC\tREMARK\tENABLED\n' > "$ACCTS_FILE"
+[ -f "$PROFILES_FILE" ] || printf '#ID\tREMARK\tMODE\tSN\tMAC\tPASSWORD\tLOID\tEQUIP\tHW_VER\tSW_VER\tPPPOE_USER\tPPPOE_PASS\tVLAN\n' > "$PROFILES_FILE"
+
+printf 'Content-Type: application/json; charset=utf-8\r\n'
+printf 'Cache-Control: no-store\r\n\r\n'
+
+json_err() {
+	jq -cn --arg msg "$1" '{ok:false, error:$msg}'
+	exit 0
+}
+
+clean_tsv() {
+	printf '%s' "$1" | tr -d '\t\r\n'
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_valid_mac() {
+	printf '%s\n' "$1" | grep -Eq '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+}
+
+next_id() {
+	file="$1"
+	awk -F'\t' '!/^#/ && $1 ~ /^[0-9]+$/ { if ($1 > m) m = $1 } END { print m + 1 }' "$file"
+}
+
+ACTION="$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n 's/^action=//p' | head -n1)"
+
+BODY=""
+if [ "${REQUEST_METHOD:-GET}" = "POST" ]; then
+	CL="${CONTENT_LENGTH:-0}"
+	is_uint "$CL" || CL=0
+	if [ "$CL" -gt 262144 ]; then
+		json_err "payload too large"
+	fi
+	if [ "$CL" -gt 0 ]; then
+		BODY="$(dd bs=1 count="$CL" 2>/dev/null || true)"
+	fi
+fi
+
+list_profiles_json() {
+	awk -F'\t' '!/^#/ && NF >= 4 { print }' "$PROFILES_FILE" | jq -Rcs '
+		split("\n") | map(select(length > 0) | split("\t") | {
+			id: (.[0] // ""),
+			remark: (.[1] // ""),
+			mode: (.[2] // "xgpon"),
+			sn: (.[3] // ""),
+			mac: (.[4] // ""),
+			has_password: ((.[5] // "") | length > 0),
+			loid: (.[6] // ""),
+			equip: (.[7] // ""),
+			hw_ver: (.[8] // ""),
+			sw_ver: (.[9] // ""),
+			pppoe_user: (.[10] // ""),
+			has_pppoe_pass: ((.[11] // "") | length > 0),
+			vlan: (.[12] // "66")
+		})' 2>/dev/null || printf '[]'
+}
+
+read_settings_json() {
+	DEFAULT_VLAN=66
+	STAGGER_MS=800
+	AUTO_DIAL_BOOT=0
+	ROTATE_WAIT_SEC=45
+	ROTATE_HOLD_SEC=20
+	ROTATE_DIAL_BOUND=1
+	[ -f "$SETTINGS" ] && . "$SETTINGS"
+	jq -cn \
+		--argjson default_vlan "${DEFAULT_VLAN:-66}" \
+		--argjson stagger_ms "${STAGGER_MS:-800}" \
+		--argjson auto_dial_boot "${AUTO_DIAL_BOOT:-0}" \
+		--argjson rotate_wait_sec "${ROTATE_WAIT_SEC:-45}" \
+		--argjson rotate_hold_sec "${ROTATE_HOLD_SEC:-20}" \
+		--argjson rotate_dial_bound "${ROTATE_DIAL_BOUND:-1}" \
+		'{default_vlan:$default_vlan, stagger_ms:$stagger_ms, auto_dial_boot:($auto_dial_boot==1), rotate_wait_sec:$rotate_wait_sec, rotate_hold_sec:$rotate_hold_sec, rotate_dial_bound:($rotate_dial_bound==1)}'
+}
+
+case "$ACTION" in
+	overview)
+		pon_j="$(/usr/sbin/gx-pon-rotate pon-status-json 2>/dev/null || echo '{}')"
+		accts_j="$(/usr/sbin/gx-pppoe-ctl status-json 2>/dev/null || echo '[]')"
+		rot_j="$(/usr/sbin/gx-pon-rotate rotate-status-json 2>/dev/null || echo '{"running":false,"status":"IDLE","results":[]}')"
+		prof_j="$(list_profiles_json)"
+		set_j="$(read_settings_json)"
+		mem_total="$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+		mem_avail="$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+		uptime_s="$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"
+		loadavg="$(awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null || echo '')"
+		ssid24="$(uci -q get wireless.default_radio0.ssid || true)"
+		key24="$(uci -q get wireless.default_radio0.key || true)"
+		dis24="$(uci -q get wireless.radio0.disabled || echo 0)"
+		ssid5="$(uci -q get wireless.default_radio1.ssid || true)"
+		key5="$(uci -q get wireless.default_radio1.key || true)"
+		dis5="$(uci -q get wireless.radio1.disabled || echo 0)"
+		jq -cn \
+			--argjson pon "$pon_j" \
+			--argjson accounts "$accts_j" \
+			--argjson rotate "$rot_j" \
+			--argjson profiles "$prof_j" \
+			--argjson settings "$set_j" \
+			--argjson mem_total_kb "${mem_total:-0}" \
+			--argjson mem_avail_kb "${mem_avail:-0}" \
+			--argjson uptime_sec "${uptime_s:-0}" \
+			--arg load "$loadavg" \
+			--arg ssid24 "$ssid24" \
+			--arg key24 "$key24" \
+			--arg dis24 "$dis24" \
+			--arg ssid5 "$ssid5" \
+			--arg key5 "$key5" \
+			--arg dis5 "$dis5" \
+			'{
+				ok:true,
+				pon:$pon,
+				accounts:$accounts,
+				rotate:$rotate,
+				profiles:$profiles,
+				settings:$settings,
+				sys:{mem_total_kb:$mem_total_kb, mem_avail_kb:$mem_avail_kb, uptime_sec:$uptime_sec, load:$load},
+				wifi:{
+					ssid24:$ssid24, key24:$key24, en24:($dis24!="1"),
+					ssid5:$ssid5, key5:$key5, en5:($dis5!="1")
+				}
+			}'
+		;;
+
+	pppoe_import)
+		[ -n "$BODY" ] || json_err "empty body"
+		raw_text="$(printf '%s' "$BODY" | jq -r '.text // ""' 2>/dev/null || true)"
+		def_vlan="$(printf '%s' "$BODY" | jq -r '.default_vlan // 66' 2>/dev/null || echo 66)"
+		is_uint "$def_vlan" || def_vlan=66
+		[ "$def_vlan" -gt 4094 ] && def_vlan=66
+		[ -n "$raw_text" ] || json_err "账号内容为空"
+
+		nid="$(next_id "$ACCTS_FILE")"
+		imported=0
+		tmp_add="/var/run/gx-pppoe/.import.$$"
+		: > "$tmp_add"
+
+		printf '%s\n' "$raw_text" | tr -d '\r' | while IFS= read -r line; do
+			line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+			[ -z "$line" ] && continue
+			case "$line" in \#*) continue ;; esac
+			norm="$(printf '%s' "$line" | sed 's/[[:space:],;:\t]\+/\t/g')"
+			# Keep MAC colons intact if input used comma/tab/space delimiter
+			if printf '%s' "$line" | grep -Eq '[,;\t ]'; then
+				norm="$(printf '%s' "$line" | sed 's/[[:space:],;\t]\+/\t/g')"
+			fi
+			IFS="$(printf '\t')" read -r u p v m r <<EOF
+$norm
+EOF
+			u="$(clean_tsv "$u")"
+			p="$(clean_tsv "$p")"
+			v="$(clean_tsv "${v:-$def_vlan}")"
+			m="$(clean_tsv "$m")"
+			r="$(clean_tsv "$r")"
+			[ -n "$u" ] && [ -n "$p" ] || continue
+			is_uint "$v" || { r="$v $r"; v="$def_vlan"; }
+			if [ -n "$m" ] && ! is_valid_mac "$m"; then
+				r="$m $r"
+				m=""
+			fi
+			r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t1\n' "$nid" "$u" "$p" "$v" "$m" "$r" >> "$tmp_add"
+			nid=$((nid + 1))
+		done
+
+		imported="$(wc -l < "$tmp_add" | tr -d ' ')"
+		if [ "$imported" -gt 0 ]; then
+			cat "$tmp_add" >> "$ACCTS_FILE"
+			chmod 0600 "$ACCTS_FILE" 2>/dev/null || true
+		fi
+		rm -f "$tmp_add"
+		jq -cn --argjson imported "$imported" '{ok:true, imported:$imported}'
+		;;
+
+	pppoe_action)
+		op="$(printf '%s' "$BODY" | jq -r '.op // ""' 2>/dev/null || true)"
+		id="$(printf '%s' "$BODY" | jq -r '.id // ""' 2>/dev/null || true)"
+		case "$op" in
+			start)
+				is_uint "$id" || json_err "invalid id"
+				msg="$(/usr/sbin/gx-pppoe-ctl start "$id" 2>&1)" || json_err "$msg"
+				jq -cn --arg msg "$msg" '{ok:true, message:$msg}'
+				;;
+			stop)
+				is_uint "$id" || json_err "invalid id"
+				msg="$(/usr/sbin/gx-pppoe-ctl stop "$id" 2>&1)" || json_err "$msg"
+				jq -cn --arg msg "$msg" '{ok:true, message:$msg}'
+				;;
+			start_all)
+				/usr/sbin/gx-pppoe-ctl start-all >/dev/null 2>&1 &
+				jq -cn '{ok:true, message:"已开始按间隔批量拨号"}'
+				;;
+			stop_all)
+				/usr/sbin/gx-pppoe-ctl stop-all >/dev/null 2>&1
+				jq -cn '{ok:true, message:"已停止全部拨号"}'
+				;;
+			set_default)
+				is_uint "$id" || json_err "invalid id"
+				msg="$(/usr/sbin/gx-pppoe-ctl set-default "$id" 2>&1)" || json_err "$msg"
+				jq -cn --arg msg "$msg" '{ok:true, message:$msg}'
+				;;
+			delete)
+				is_uint "$id" || json_err "invalid id"
+				/usr/sbin/gx-pppoe-ctl stop "$id" >/dev/null 2>&1 || true
+				awk -F'\t' -v id="$id" '/^#/ || $1 != id { print }' "$ACCTS_FILE" > "${ACCTS_FILE}.tmp.$$" && \
+					mv -f "${ACCTS_FILE}.tmp.$$" "$ACCTS_FILE"
+				chmod 0600 "$ACCTS_FILE" 2>/dev/null || true
+				jq -cn '{ok:true, message:"已删除账号"}'
+				;;
+			clear_all)
+				/usr/sbin/gx-pppoe-ctl stop-all >/dev/null 2>&1 || true
+				printf '#ID\tUSER\tPASS\tVLAN\tMAC\tREMARK\tENABLED\n' > "$ACCTS_FILE"
+				chmod 0600 "$ACCTS_FILE" 2>/dev/null || true
+				jq -cn '{ok:true, message:"已清空全部账号"}'
+				;;
+			*)
+				json_err "unknown pppoe op: $op"
+				;;
+		esac
+		;;
+
+	pon_save)
+		mode="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.mode // "xgpon"' 2>/dev/null || echo xgpon)")"
+		sn="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.sn // ""' 2>/dev/null || true)")"
+		mac="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.mac // ""' 2>/dev/null || true)")"
+		pw="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.password // ""' 2>/dev/null || true)")"
+		clear_pw="$(printf '%s' "$BODY" | jq -r '.clear_password // false' 2>/dev/null || echo false)"
+		loid="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.loid // ""' 2>/dev/null || true)")"
+		equip="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.equip_id // ""' 2>/dev/null || true)")"
+		hw="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.hw_ver // ""' 2>/dev/null || true)")"
+		sw="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.sw_ver // ""' 2>/dev/null || true)")"
+		[ "$clear_pw" = "true" ] && pw="__CLEAR__"
+		if [ -n "$mac" ] && ! is_valid_mac "$mac"; then
+			json_err "MAC 格式无效（例：AA:BB:CC:11:22:33）"
+		fi
+		msg="$(/usr/sbin/gx-pon-rotate apply "$mode" "$sn" "$mac" "$pw" "$loid" "$equip" "$hw" "$sw" 2>&1)" || json_err "$msg"
+		jq -cn --arg msg "$msg" '{ok:true, message:"PON 身份已保存并重载光口"}'
+		;;
+
+	pon_profiles_list)
+		jq -cn --argjson profiles "$(list_profiles_json)" '{ok:true, profiles:$profiles}'
+		;;
+
+	pon_profiles_import)
+		raw_text="$(printf '%s' "$BODY" | jq -r '.text // ""' 2>/dev/null || true)"
+		def_mode="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.default_mode // "xgpon"' 2>/dev/null || echo xgpon)")"
+		def_vlan="$(printf '%s' "$BODY" | jq -r '.default_vlan // 66' 2>/dev/null || echo 66)"
+		is_uint "$def_vlan" || def_vlan=66
+		[ -n "$raw_text" ] || json_err "身份库内容为空"
+
+		nid="$(next_id "$PROFILES_FILE")"
+		tmp_add="/var/run/gx-pppoe/.prof.$$"
+		: > "$tmp_add"
+		printf '%s\n' "$raw_text" | tr -d '\r' | while IFS= read -r line; do
+			line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+			[ -z "$line" ] && continue
+			case "$line" in \#*) continue ;; esac
+			norm="$(printf '%s' "$line" | sed 's/[,;\t]\+/\t/g')"
+			IFS="$(printf '\t')" read -r remark sn mac pw loid p_user p_pass p_vlan <<EOF
+$norm
+EOF
+			remark="$(clean_tsv "$remark")"
+			sn="$(clean_tsv "$sn")"
+			mac="$(clean_tsv "$mac")"
+			pw="$(clean_tsv "$pw")"
+			loid="$(clean_tsv "$loid")"
+			p_user="$(clean_tsv "$p_user")"
+			p_pass="$(clean_tsv "$p_pass")"
+			p_vlan="$(clean_tsv "${p_vlan:-$def_vlan}")"
+			[ -n "$sn" ] || continue
+			is_uint "$p_vlan" || p_vlan="$def_vlan"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t\t\t\t%s\t%s\t%s\n' \
+				"$nid" "$remark" "$def_mode" "$sn" "$mac" "$pw" "$loid" "$p_user" "$p_pass" "$p_vlan" >> "$tmp_add"
+			nid=$((nid + 1))
+		done
+		imported="$(wc -l < "$tmp_add" | tr -d ' ')"
+		if [ "$imported" -gt 0 ]; then
+			cat "$tmp_add" >> "$PROFILES_FILE"
+			chmod 0600 "$PROFILES_FILE" 2>/dev/null || true
+		fi
+		rm -f "$tmp_add"
+		jq -cn --argjson imported "$imported" '{ok:true, imported:$imported}'
+		;;
+
+	pon_profiles_delete)
+		id="$(printf '%s' "$BODY" | jq -r '.id // ""' 2>/dev/null || true)"
+		is_uint "$id" || json_err "invalid id"
+		awk -F'\t' -v id="$id" '/^#/ || $1 != id { print }' "$PROFILES_FILE" > "${PROFILES_FILE}.tmp.$$" && \
+			mv -f "${PROFILES_FILE}.tmp.$$" "$PROFILES_FILE"
+		chmod 0600 "$PROFILES_FILE" 2>/dev/null || true
+		jq -cn '{ok:true, message:"已删除 PON 身份"}'
+		;;
+
+	pon_profiles_clear)
+		printf '#ID\tREMARK\tMODE\tSN\tMAC\tPASSWORD\tLOID\tEQUIP\tHW_VER\tSW_VER\tPPPOE_USER\tPPPOE_PASS\tVLAN\n' > "$PROFILES_FILE"
+		chmod 0600 "$PROFILES_FILE" 2>/dev/null || true
+		jq -cn '{ok:true, message:"已清空 PON 身份库"}'
+		;;
+
+	pon_switch)
+		id="$(printf '%s' "$BODY" | jq -r '.id // ""' 2>/dev/null || true)"
+		is_uint "$id" || json_err "invalid id"
+		msg="$(/usr/sbin/gx-pon-rotate switch "$id" 2>&1)" || json_err "$msg"
+		jq -cn --arg msg "$msg" '{ok:true, message:"已切换 PON 身份，正在重新注册 OLT"}'
+		;;
+
+	pon_rotate_start)
+		/usr/sbin/gx-pon-rotate rotate-start >/dev/null 2>&1
+		jq -cn '{ok:true, message:"已启动自动轮询注册"}'
+		;;
+
+	pon_rotate_stop)
+		/usr/sbin/gx-pon-rotate rotate-stop >/dev/null 2>&1
+		jq -cn '{ok:true, message:"已停止轮询"}'
+		;;
+
+	settings_save)
+		dv="$(printf '%s' "$BODY" | jq -r '.default_vlan // 66' 2>/dev/null || echo 66)"
+		sm="$(printf '%s' "$BODY" | jq -r '.stagger_ms // 800' 2>/dev/null || echo 800)"
+		ab="$(printf '%s' "$BODY" | jq -r 'if .auto_dial_boot then 1 else 0 end' 2>/dev/null || echo 0)"
+		rw="$(printf '%s' "$BODY" | jq -r '.rotate_wait_sec // 45' 2>/dev/null || echo 45)"
+		rh="$(printf '%s' "$BODY" | jq -r '.rotate_hold_sec // 20' 2>/dev/null || echo 20)"
+		rd="$(printf '%s' "$BODY" | jq -r 'if .rotate_dial_bound then 1 else 0 end' 2>/dev/null || echo 1)"
+		for v in "$dv" "$sm" "$ab" "$rw" "$rh" "$rd"; do
+			is_uint "$v" || json_err "参数须为非负整数"
+		done
+		[ "$dv" -gt 4094 ] && json_err "VLAN 须为 0-4094"
+		cat > "${SETTINGS}.tmp.$$" <<EOF
+DEFAULT_VLAN=${dv}
+STAGGER_MS=${sm}
+AUTO_DIAL_BOOT=${ab}
+ROTATE_WAIT_SEC=${rw}
+ROTATE_HOLD_SEC=${rh}
+ROTATE_DIAL_BOUND=${rd}
+EOF
+		mv -f "${SETTINGS}.tmp.$$" "$SETTINGS"
+		chmod 0600 "$SETTINGS" 2>/dev/null || true
+		jq -cn '{ok:true, message:"设置已保存"}'
+		;;
+
+	wifi_save)
+		s24="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.ssid24 // ""' 2>/dev/null || true)")"
+		k24="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.key24 // ""' 2>/dev/null || true)")"
+		e24="$(printf '%s' "$BODY" | jq -r 'if .en24 then 0 else 1 end' 2>/dev/null || echo 0)"
+		s5="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.ssid5 // ""' 2>/dev/null || true)")"
+		k5="$(clean_tsv "$(printf '%s' "$BODY" | jq -r '.key5 // ""' 2>/dev/null || true)")"
+		e5="$(printf '%s' "$BODY" | jq -r 'if .en5 then 0 else 1 end' 2>/dev/null || echo 0)"
+		if [ -n "$k24" ] && [ "${#k24}" -lt 8 ]; then json_err "2.4G 密码至少 8 位"; fi
+		if [ -n "$k5" ] && [ "${#k5}" -lt 8 ]; then json_err "5G 密码至少 8 位"; fi
+		if uci -q get wireless.radio0 >/dev/null 2>&1; then
+			uci -q set wireless.radio0.disabled="$e24"
+			[ -n "$s24" ] && uci -q set wireless.default_radio0.ssid="$s24"
+			if [ -n "$k24" ]; then uci -q set wireless.default_radio0.encryption='psk2'; uci -q set wireless.default_radio0.key="$k24"; fi
+		fi
+		if uci -q get wireless.radio1 >/dev/null 2>&1; then
+			uci -q set wireless.radio1.disabled="$e5"
+			[ -n "$s5" ] && uci -q set wireless.default_radio1.ssid="$s5"
+			if [ -n "$k5" ]; then uci -q set wireless.default_radio1.encryption='psk2'; uci -q set wireless.default_radio1.key="$k5"; fi
+		fi
+		uci commit wireless
+		(sleep 1; wifi reload >/dev/null 2>&1) &
+		jq -cn '{ok:true, message:"Wi-Fi 设置已保存，正在生效"}'
+		;;
+
+	reboot)
+		(sleep 2; reboot) >/dev/null 2>&1 &
+		jq -cn '{ok:true, message:"光猫将在 2 秒后重启"}'
+		;;
+
+	*)
+		json_err "unknown action: $ACTION"
+		;;
+esac

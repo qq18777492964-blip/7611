@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>G7615AV5 广西移动多账号精简控制台</title>
+<style>
+:root{
+  --bg:#f4f6f9;--card:#fff;--ink:#111827;--muted:#6b7280;--line:#e5e7eb;
+  --primary:#2563eb;--primary-h:#1d4ed8;--ok:#16a34a;--ok-bg:#dcfce7;
+  --warn:#d97706;--warn-bg:#fef3c7;--err:#dc2626;--err-bg:#fee2e2;
+  --info-bg:#eff6ff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5}
+.wrap{max-width:1180px;margin:0 auto;padding:16px}
+.topbar{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-dot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.brand-dot.ok{background:var(--ok)}
+.brand-dot.warn{background:var(--warn)}
+.brand h1{margin:0;font-size:17px;font-weight:700}
+.brand small{color:var(--muted);font-size:12px}
+.stats{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.pill{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;display:inline-flex;align-items:center;gap:6px}
+.pill.ok{background:var(--ok-bg);border-color:#bbf7d0;color:#15803d;font-weight:600}
+.pill.warn{background:var(--warn-bg);border-color:#fde68a;color:#b45309;font-weight:600}
+.pill.err{background:var(--err-bg);border-color:#fecaca;color:#b91c1c;font-weight:600}
+.tabs{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+.tab{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 16px;font-size:14px;font-weight:600;color:var(--muted);cursor:pointer}
+.tab.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:14px}
+.card-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.card-hd h2{margin:0;font-size:15.5px;font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+label.fld{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--muted);font-weight:600}
+input,select,textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13.5px;color:var(--ink);background:#fff;font-family:inherit}
+textarea{font-family:var(--mono);font-size:12.5px;min-height:92px;resize:vertical}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 2px rgba(37,99,235,.15)}
+.btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn:hover{background:#f9fafb}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn-p{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn-p:hover{background:var(--primary-h)}
+.btn-ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.btn-d{background:var(--err);border-color:var(--err);color:#fff}
+.btn-sm{padding:4px 9px;font-size:12px}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:720px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{background:#f9fafb;color:var(--muted);font-weight:600;font-size:12px;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+.mono{font-family:var(--mono);font-size:12.5px}
+.hint{color:var(--muted);font-size:12px}
+details{border:1px solid var(--line);border-radius:10px;background:#fafbfc;margin-top:12px}
+details summary{padding:10px 14px;cursor:pointer;font-weight:600;font-size:13px;color:#374151;user-select:none}
+details .d-body{padding:0 14px 14px}
+.hidden{display:none!important}
+.toast{position:fixed;right:18px;bottom:18px;background:#111827;color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.18);z-index:99;max-width:340px;opacity:0;transform:translateY(10px);transition:.2s}
+.toast.show{opacity:1;transform:translateY(0)}
+.toast.ok{background:#15803d}
+.toast.err{background:#b91c1c}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.b-ok{background:var(--ok-bg);color:#15803d}
+.b-warn{background:var(--warn-bg);color:#b45309}
+.b-err{background:var(--err-bg);color:#b91c1c}
+.b-muted{background:#f3f4f6;color:#6b7280}
+.chk{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--ink);cursor:pointer}
+.chk input{width:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <span id="ponDot" class="brand-dot"></span>
+      <div>
+        <h1>G7615AV5 广西移动多账号精简控制台</h1>
+        <small id="subLine">GX-Lite · 正在读取设备状态…</small>
+      </div>
+    </div>
+    <div class="stats">
+      <span id="ponPill" class="pill">PON: --</span>
+      <span id="rxPill" class="pill mono">RX: --</span>
+      <span id="dialPill" class="pill">在线 0 / 0</span>
+      <span id="rotPill" class="pill hidden">轮询中</span>
+      <label class="chk hint"><input id="autoRef" type="checkbox" checked>5s 刷新</label>
+      <button class="btn btn-sm" id="btnRef">立即刷新</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="dial">并发多账号拨号</button>
+    <button class="tab" data-tab="pon">PON 身份与 OLT 轮询</button>
+    <button class="tab" data-tab="sys">Wi-Fi 与系统设置</button>
+  </div>
+
+  <!-- TAB 1: Concurrent PPPoE -->
+  <section id="tab-dial">
+    <div class="card">
+      <div class="card-hd">
+        <h2>批量导入宽带账号</h2>
+        <div class="row">
+          <span class="hint">每行格式：<span class="mono">账号 密码 [VLAN] [MAC] [备注]</span>（支持空格 / 逗号 / Tab / 冒号）</span>
+        </div>
+      </div>
+      <textarea id="pppoeInput" placeholder="13800000001 123456&#10;13800000002,654321,66,,二号宽带&#10;13800000003	654321	66	02:11:22:33:44:03	指定MAC"></textarea>
+      <div class="row" style="margin-top:10px;justify-content:space-between">
+        <div class="row">
+          <span class="hint">默认 VLAN</span>
+          <input id="impVlan" type="number" min="0" max="4094" value="66" style="width:90px">
+          <button class="btn btn-p" id="btnImportDial">导入账号列表</button>
+        </div>
+        <div class="row">
+          <button class="btn btn-ok" id="btnStartAll">全部拨号</button>
+          <button class="btn btn-d" id="btnStopAll">全部停止</button>
+          <button class="btn" id="btnExport">导出在线清单</button>
+          <button class="btn" id="btnClearDial">清空列表</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>拨号账号与在线状态</h2>
+        <span class="hint" id="dialMeta">提示：同光猫并发多拨使用独立 macvlan MAC + ppp101+ 接口</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>宽带账号</th><th>备注</th><th>VLAN</th><th>虚拟 MAC</th>
+              <th>接口</th><th>本机 IP</th><th>局端 IP</th><th>状态</th><th>最后日志</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="acctBody"><tr><td colspan="11" class="hint" style="text-align:center;padding:20px">暂无账号，请在上方批量导入</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: PON Identity & OLT Rotation -->
+  <section id="tab-pon" class="hidden">
+    <div class="card">
+      <div class="card-hd">
+        <h2>广西移动 PON 专属配置</h2>
+        <button class="btn btn-p" id="btnSavePon">保存并重载光口</button>
+      </div>
+      <div class="grid">
+        <label class="fld">工作制式
+          <select id="ponMode">
+            <option value="xgpon">XG-PON (10G / 2.5G)</option>
+            <option value="gpon">GPON (2.5G / 1.25G)</option>
+            <option value="xgspon">XGS-PON (10G 对称)</option>
+            <option value="epon">1G-EPON</option>
+            <option value="10gepon_asym">10G-EPON 非对称</option>
+            <option value="10gepon_sym">10G-EPON 对称</option>
+          </select>
+        </label>
+        <label class="fld">光猫序列号 (SN)
+          <input id="ponSn" class="mono" placeholder="ZTEG12345678">
+        </label>
+        <label class="fld">光口克隆 MAC
+          <input id="ponMac" class="mono" placeholder="AA:BB:CC:11:22:33（留空用出厂）">
+        </label>
+        <label class="fld">注册密码 / Password (Registration ID)
+          <input id="ponPw" class="mono" placeholder="留空保持不变">
+        </label>
+        <label class="fld">宽带逻辑标识 (LOID)
+          <input id="ponLoid" class="mono" placeholder="广西移动 LOID">
+        </label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span class="hint" id="ponPwHint">Password 状态：--</span>
+        <label class="chk hint"><input id="ponClrPw" type="checkbox">清空已保存 Password</label>
+      </div>
+      <details>
+        <summary>其余高级设备参数（点击展开）</summary>
+        <div class="d-body grid">
+          <label class="fld">设备型号 (Equipment ID)<input id="ponEquip" placeholder="F6610M0"></label>
+          <label class="fld">硬件版本<input id="ponHw" placeholder="V1.0"></label>
+          <label class="fld">软件版本 (A/B)<input id="ponSw" placeholder="V2.2.0P1T11"></label>
+        </div>
+      </details>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>PON 身份库与自动轮询注册（OLT 逐个上线）</h2>
+        <div class="row">
+          <button class="btn btn-ok" id="btnRotStart">开始自动轮询</button>
+          <button class="btn btn-d" id="btnRotStop">停止轮询</button>
+          <button class="btn" id="btnClearProf">清空身份库</button>
+        </div>
+      </div>
+      <span class="hint">每行格式（逗号或 Tab 分隔）：<span class="mono">备注,SN,MAC,Password,LOID,宽带账号,宽带密码,VLAN</span>（后三项可选，用于 O5 后顺带测拨）</span>
+      <textarea id="profInput" style="margin-top:6px" placeholder="一号光猫,ZTEG12345678,AA:BB:CC:11:22:33,1234567890,1234567890,13800000001,123456,66"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn btn-p" id="btnImportProf">导入身份库</button>
+        <span class="hint" id="rotStatusTxt">轮询状态：IDLE</span>
+      </div>
+      <div class="tbl-wrap" style="margin-top:12px">
+        <table>
+          <thead><tr><th>#</th><th>备注</th><th>制式</th><th>SN</th><th>克隆 MAC</th><th>LOID</th><th>绑定账号</th><th>操作</th></tr></thead>
+          <tbody id="profBody"><tr><td colspan="8" class="hint" style="text-align:center;padding:18px">暂无 PON 身份</td></tr></tbody>
+        </table>
+      </div>
+      <div class="tbl-wrap" style="margin-top:12px">
+        <table>
+          <thead><tr><th>#</th><th>备注</th><th>SN</th><th>注册结果</th><th>ONU-ID</th><th>RX</th><th>测拨 IP</th><th>耗时</th><th>时间</th></tr></thead>
+          <tbody id="rotBody"><tr><td colspan="9" class="hint" style="text-align:center;padding:14px">暂无轮询记录</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: Wi-Fi & System -->
+  <section id="tab-sys" class="hidden">
+    <div class="card">
+      <div class="card-hd"><h2>基础管理 Wi-Fi（MT7916）</h2><button class="btn btn-p" id="btnSaveWifi">保存 Wi-Fi</button></div>
+      <div class="grid">
+        <label class="fld">2.4G 名称<input id="wSsid24"></label>
+        <label class="fld">2.4G 密码（≥8 位）<input id="wKey24" type="password" placeholder="留空保持不变"></label>
+        <label class="chk"><input id="wEn24" type="checkbox" checked>启用 2.4G</label>
+        <label class="fld">5G 名称<input id="wSsid5"></label>
+        <label class="fld">5G 密码（≥8 位）<input id="wKey5" type="password" placeholder="留空保持不变"></label>
+        <label class="chk"><input id="wEn5" type="checkbox" checked>启用 5G</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>多拨与轮询参数</h2><button class="btn btn-p" id="btnSaveSet">保存参数</button></div>
+      <div class="grid">
+        <label class="fld">默认宽带 VLAN<input id="sVlan" type="number" min="0" max="4094"></label>
+        <label class="fld">并发拨号间隔 (ms)<input id="sStagger" type="number" min="0" max="10000"></label>
+        <label class="fld">轮询等待 O5 超时 (秒)<input id="sRotWait" type="number" min="10" max="180"></label>
+        <label class="fld">O5 成功后保持在线 (秒)<input id="sRotHold" type="number" min="0" max="600"></label>
+        <label class="chk"><input id="sAutoBoot" type="checkbox">开机 O5 后自动批量拨号</label>
+        <label class="chk"><input id="sRotDial" type="checkbox">轮询 O5 后测拨绑定账号</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><h2>设备运行信息</h2><button class="btn btn-d" id="btnReboot">重启光猫</button></div>
+      <div class="row" id="sysInfo"><span class="hint">--</span></div>
+    </div>
+  </section>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let lastData = null;
+  let timer = null;
+  let ponDirty = false;
+  let wifiDirty = false;
+  let setDirty = false;
+
+  const toast = (msg, cls = '') => {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = 'toast show ' + cls;
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => { t.className = 'toast'; }, 2800);
+  };
+
+  async function api(action, body) {
+    const opt = body === undefined
+      ? { method: 'GET' }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const r = await fetch(`/cgi-bin/api?action=${encodeURIComponent(action)}`, opt);
+    const j = await r.json();
+    if (!j || j.ok === false) throw new Error(j?.error || '请求失败');
+    return j;
+  }
+
+  function statusBadge(st) {
+    if (st === 'online') return '<span class="badge b-ok">在线</span>';
+    if (st === 'dialing') return '<span class="badge b-warn">拨号中</span>';
+    if (st === 'down') return '<span class="badge b-err">断线</span>';
+    return '<span class="badge b-muted">已停</span>';
+  }
+
+  function render(d) {
+    lastData = d;
+    const pon = d.pon || {};
+    const cfg = pon.config || {};
+    const accts = Array.isArray(d.accounts) ? d.accounts : [];
+    const profs = Array.isArray(d.profiles) ? d.profiles : [];
+    const rot = d.rotate || { running: false, status: 'IDLE', results: [] };
+    const sys = d.sys || {};
+
+    const onlinePon = Boolean(pon.online);
+    $('ponDot').className = 'brand-dot ' + (onlinePon ? 'ok' : 'warn');
+    $('ponPill').className = 'pill ' + (onlinePon ? 'ok' : 'warn');
+    $('ponPill').textContent = `PON: ${pon.o_state || '--'}${pon.onu_id ? ' · ONU ' + pon.onu_id : ''}`;
+    $('rxPill').textContent = `RX: ${pon.rx_dbm ? pon.rx_dbm + ' dBm' : '--'}`;
+    const onlineCnt = accts.filter((a) => a.status === 'online').length;
+    $('dialPill').className = 'pill ' + (onlineCnt > 0 ? 'ok' : '');
+    $('dialPill').textContent = `在线 ${onlineCnt} / ${accts.length}`;
+    $('rotPill').classList.toggle('hidden', !rot.running);
+    $('rotPill').textContent = `轮询: ${rot.status || ''}`;
+    $('subLine').textContent = `GX-Lite · ${(pon.mode || 'xgpon').toUpperCase()}${pon.olt_vendor ? ' · OLT ' + pon.olt_vendor : ''} · 可用内存 ${Math.round((sys.mem_avail_kb || 0) / 1024)} MiB`;
+
+    // Accounts table
+    const ab = $('acctBody');
+    if (!accts.length) {
+      ab.innerHTML = '<tr><td colspan="11" class="hint" style="text-align:center;padding:20px">暂无账号，请在上方批量导入</td></tr>';
+    } else {
+      ab.innerHTML = accts.map((a) => {
+        const opBtn = (a.status === 'online' || a.status === 'dialing')
+          ? `<button class="btn btn-sm btn-d" data-op="stop" data-id="${a.id}">断开</button>`
+          : `<button class="btn btn-sm btn-ok" data-op="start" data-id="${a.id}">拨号</button>`;
+        const defBtn = a.status === 'online'
+          ? (a.is_default ? '<span class="badge b-ok">主路由</span>' : `<button class="btn btn-sm" data-op="set_default" data-id="${a.id}">设主</button>`)
+          : '';
+        return `<tr>
+          <td class="mono">${a.id}</td>
+          <td class="mono">${esc(a.username)}</td>
+          <td>${esc(a.remark || '')}</td>
+          <td class="mono">${esc(a.vlan)}</td>
+          <td class="mono">${esc(a.mac)}</td>
+          <td class="mono">${esc(a.iface || '--')}</td>
+          <td class="mono">${esc(a.local_ip || '--')}</td>
+          <td class="mono">${esc(a.remote_ip || '--')}</td>
+          <td>${statusBadge(a.status)}</td>
+          <td class="hint mono" style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.last_log || '')}">${esc(a.last_log || '')}</td>
+          <td><div class="row">${opBtn}${defBtn}<button class="btn btn-sm" data-op="delete" data-id="${a.id}">删</button></div></td>
+        </tr>`;
+      }).join('');
+    }
+
+    // PON form (avoid overwriting while user edits)
+    if (!ponDirty) {
+      $('ponMode').value = cfg.mode || 'xgpon';
+      $('ponSn').value = cfg.serial_number || '';
+      $('ponMac').value = cfg.macaddr || '';
+      $('ponLoid').value = cfg.loid || '';
+      $('ponEquip').value = cfg.equipment_id || '';
+      $('ponHw').value = cfg.hardware_version || '';
+      $('ponSw').value = cfg.software_version || '';
+      $('ponPwHint').textContent = `Password 状态：${cfg.has_registration_id ? '已设置（留空保持不变）' : '未设置'}`;
+    }
+
+    // Profiles & rotate results
+    const pb = $('profBody');
+    pb.innerHTML = !profs.length
+      ? '<tr><td colspan="8" class="hint" style="text-align:center;padding:18px">暂无 PON 身份</td></tr>'
+      : profs.map((p) => `<tr>
+          <td class="mono">${esc(p.id)}</td><td>${esc(p.remark)}</td><td class="mono">${esc(p.mode)}</td>
+          <td class="mono">${esc(p.sn)}</td><td class="mono">${esc(p.mac)}</td><td class="mono">${esc(p.loid)}</td>
+          <td class="mono">${esc(p.pppoe_user || '--')}</td>
+          <td><div class="row"><button class="btn btn-sm btn-p" data-sw="${esc(p.id)}">切换上线</button><button class="btn btn-sm" data-pdel="${esc(p.id)}">删</button></div></td>
+        </tr>`).join('');
+
+    $('rotStatusTxt').textContent = `轮询状态：${rot.status || 'IDLE'}${rot.running ? '（运行中）' : ''}`;
+    const rb = $('rotBody');
+    const rlist = Array.isArray(rot.results) ? rot.results : [];
+    rb.innerHTML = !rlist.length
+      ? '<tr><td colspan="9" class="hint" style="text-align:center;padding:14px">暂无轮询记录</td></tr>'
+      : rlist.map((x) => `<tr>
+          <td class="mono">${esc(x.id)}</td><td>${esc(x.remark)}</td><td class="mono">${esc(x.sn)}</td>
+          <td><span class="badge ${x.result === 'O5成功' ? 'b-ok' : 'b-err'}">${esc(x.result)}</span></td>
+          <td class="mono">${esc(x.onu_id || '--')}</td><td class="mono">${esc(x.rx_dbm || '--')}</td>
+          <td class="mono">${esc(x.pppoe_ip || '--')}</td><td class="mono">${esc(x.elapsed)}</td>
+          <td class="hint mono">${esc(x.ts)}</td>
+        </tr>`).join('');
+
+    // Wi-Fi & settings
+    if (!wifiDirty && d.wifi) {
+      $('wSsid24').value = d.wifi.ssid24 || '';
+      $('wEn24').checked = d.wifi.en24 !== false;
+      $('wSsid5').value = d.wifi.ssid5 || '';
+      $('wEn5').checked = d.wifi.en5 !== false;
+    }
+    if (!setDirty && d.settings) {
+      $('sVlan').value = d.settings.default_vlan ?? 66;
+      $('impVlan').value = d.settings.default_vlan ?? 66;
+      $('sStagger').value = d.settings.stagger_ms ?? 800;
+      $('sRotWait').value = d.settings.rotate_wait_sec ?? 45;
+      $('sRotHold').value = d.settings.rotate_hold_sec ?? 20;
+      $('sAutoBoot').checked = Boolean(d.settings.auto_dial_boot);
+      $('sRotDial').checked = Boolean(d.settings.rotate_dial_bound);
+    }
+    const upH = Math.floor((sys.uptime_sec || 0) / 3600);
+    const upM = Math.floor(((sys.uptime_sec || 0) % 3600) / 60);
+    $('sysInfo').innerHTML = `
+      <span class="pill">内存可用 ${Math.round((sys.mem_avail_kb || 0) / 1024)} / ${Math.round((sys.mem_total_kb || 0) / 1024)} MiB</span>
+      <span class="pill mono">负载 ${esc(sys.load || '--')}</span>
+      <span class="pill">运行时长 ${upH} 小时 ${upM} 分钟</span>`;
+  }
+
+  async function refresh() {
+    try { render(await api('overview')); }
+    catch (e) { toast('读取状态失败：' + e.message, 'err'); }
+  }
+
+  // Tabs
+  document.querySelectorAll('.tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const id = btn.dataset.tab;
+      ['dial', 'pon', 'sys'].forEach((k) => $('tab-' + k).classList.toggle('hidden', k !== id));
+    });
+  });
+
+  ['ponMode','ponSn','ponMac','ponPw','ponLoid','ponEquip','ponHw','ponSw'].forEach((id) => $(id).addEventListener('input', () => { ponDirty = true; }));
+  ['wSsid24','wKey24','wEn24','wSsid5','wKey5','wEn5'].forEach((id) => $(id).addEventListener('input', () => { wifiDirty = true; }));
+  ['sVlan','sStagger','sRotWait','sRotHold','sAutoBoot','sRotDial'].forEach((id) => $(id).addEventListener('input', () => { setDirty = true; }));
+
+  $('btnRef').onclick = refresh;
+  $('autoRef').onchange = () => {
+    clearInterval(timer);
+    if ($('autoRef').checked) timer = setInterval(refresh, 5000);
+  };
+
+  $('btnImportDial').onclick = async () => {
+    try {
+      const r = await api('pppoe_import', { text: $('pppoeInput').value, default_vlan: Number($('impVlan').value || 66) });
+      toast(`成功导入 ${r.imported} 条账号`, 'ok');
+      $('pppoeInput').value = '';
+      await refresh();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('btnStartAll').onclick = async () => { try { await api('pppoe_action', { op: 'start_all' }); toast('已开始批量拨号', 'ok'); setTimeout(refresh, 1200); } catch (e) { toast(e.message, 'err'); } };
+  $('btnStopAll').onclick = async () => { try { await api('pppoe_action', { op: 'stop_all' }); toast('已停止全部拨号', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } };
+  $('btnClearDial').onclick = async () => {
+    if (!confirm('确认停止并清空所有宽带账号？')) return;
+    try { await api('pppoe_action', { op: 'clear_all' }); toast('已清空账号列表', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); }
+  };
+  $('btnExport').onclick = () => {
+    const rows = (lastData?.accounts || []).filter((a) => a.status === 'online');
+    const txt = ['ID,账号,备注,VLAN,MAC,接口,本机IP,局端IP', ...rows.map((a) => `${a.id},${a.username},${a.remark||''},${a.vlan},${a.mac},${a.iface},${a.local_ip},${a.remote_ip}`)].join('\n');
+    const blob = new Blob([txt], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'gxlite-online-accounts.csv';
+    a.click();
+    toast(`已导出 ${rows.length} 条在线账号`, 'ok');
+  };
+
+  $('acctBody').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('button[data-op]');
+    if (!b) return;
+    const op = b.dataset.op, id = Number(b.dataset.id);
+    if (op === 'delete' && !confirm(`确认删除账号 #${id}？`)) return;
+    b.disabled = true;
+    try { const r = await api('pppoe_action', { op, id }); toast(r.message || '操作成功', 'ok'); await refresh(); }
+    catch (e) { toast(e.message, 'err'); b.disabled = false; }
+  });
+
+  $('btnSavePon').onclick = async () => {
+    try {
+      const r = await api('pon_save', {
+        mode: $('ponMode').value, sn: $('ponSn').value.trim(), mac: $('ponMac').value.trim(),
+        password: $('ponPw').value.trim(), clear_password: $('ponClrPw').checked,
+        loid: $('ponLoid').value.trim(), equip_id: $('ponEquip').value.trim(),
+        hw_ver: $('ponHw').value.trim(), sw_ver: $('ponSw').value.trim(),
+      });
+      ponDirty = false; $('ponPw').value = ''; $('ponClrPw').checked = false;
+      toast(r.message || '已保存', 'ok');
+      setTimeout(refresh, 1500);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  $('btnImportProf').onclick = async () => {
+    try {
+      const r = await api('pon_profiles_import', { text: $('profInput').value, default_mode: $('ponMode').value, default_vlan: Number($('sVlan').value || 66) });
+      toast(`已导入 ${r.imported} 条 PON 身份`, 'ok');
+      $('profInput').value = '';
+      await refresh();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('btnClearProf').onclick = async () => {
+    if (!confirm('确认清空 PON 身份库？')) return;
+    try { await api('pon_profiles_clear', {}); toast('已清空身份库', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); }
+  };
+  $('btnRotStart').onclick = async () => { try { const r = await api('pon_rotate_start', {}); toast(r.message, 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } };
+  $('btnRotStop').onclick = async () => { try { const r = await api('pon_rotate_stop', {}); toast(r.message, 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } };
+
+  $('profBody').addEventListener('click', async (ev) => {
+    const sw = ev.target.closest('button[data-sw]');
+    if (sw) {
+      sw.disabled = true;
+      try { const r = await api('pon_switch', { id: Number(sw.dataset.sw) }); toast(r.message, 'ok'); setTimeout(refresh, 1500); }
+      catch (e) { toast(e.message, 'err'); }
+      finally { sw.disabled = false; }
+      return;
+    }
+    const del = ev.target.closest('button[data-pdel]');
+    if (del) {
+      try { await api('pon_profiles_delete', { id: Number(del.dataset.pdel) }); toast('已删除身份', 'ok'); await refresh(); }
+      catch (e) { toast(e.message, 'err'); }
+    }
+  });
+
+  $('btnSaveWifi').onclick = async () => {
+    try {
+      const r = await api('wifi_save', {
+        ssid24: $('wSsid24').value.trim(), key24: $('wKey24').value, en24: $('wEn24').checked,
+        ssid5: $('wSsid5').value.trim(), key5: $('wKey5').value, en5: $('wEn5').checked,
+      });
+      wifiDirty = false; $('wKey24').value = ''; $('wKey5').value = '';
+      toast(r.message, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  $('btnSaveSet').onclick = async () => {
+    try {
+      const r = await api('settings_save', {
+        default_vlan: Number($('sVlan').value || 66),
+        stagger_ms: Number($('sStagger').value || 800),
+        rotate_wait_sec: Number($('sRotWait').value || 45),
+        rotate_hold_sec: Number($('sRotHold').value || 20),
+        auto_dial_boot: $('sAutoBoot').checked,
+        rotate_dial_bound: $('sRotDial').checked,
+      });
+      setDirty = false;
+      toast(r.message, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  $('btnReboot').onclick = async () => {
+    if (!confirm('确认重启光猫？')) return;
+    try { const r = await api('reboot', {}); toast(r.message, 'ok'); } catch (e) { toast(e.message, 'err'); }
+  };
+
+  refresh();
+  timer = setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>
